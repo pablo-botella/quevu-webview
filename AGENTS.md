@@ -108,4 +108,6 @@ State of each one:
   Wayland, nor with 4.0. WebKit takes the signal `SIGUSR1` for itself and
   says so once on standard error: a program that uses that signal can give
   WebKit another with the variable `JSC_SIGNAL_FOR_GC`.
-- **macOS**: written, and **not built or run yet**.
+- **macOS**: built for Apple silicon and Intel, and its tests pass with the
+  real engine on the machines of GitHub, on Apple silicon. Nobody has used
+  it on a Mac yet.
