@@ -1,4 +1,4 @@
-//go:build cgo && (windows || darwin || (linux && !quevu_nogui))
+//go:build cgo && (windows || darwin || (linux && !android && !quevu_nogui))
 
 /* qw_shared - the two lanes between the program and the engine. See qw.h. */
 #include <stdio.h>
