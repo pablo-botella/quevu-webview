@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<title>quevu-webview</title>
+<style>
+  body { font: 16px system-ui, sans-serif; margin: 2em; max-width: 40em; }
+  p { margin: 1em 0; }
+  input { width: 5em; font: inherit; }
+  button { font: inherit; }
+  button:focus { outline: 2px solid; outline-offset: 2px; }
+  output { font-weight: bold; margin-left: .5em; }
+</style>
+<h1>A page with no server</h1>
+<p><button id="ask">What time is it?</button><output id="time"></output></p>
+<p><input id="a" type="number" step="any" value="2"> + <input id="b" type="number" step="any" value="3"> <button id="sum">Add</button><output id="total"></output></p>
+<p>The program has said something <output id="n">0</output> times.</p>
+<script>
+  const $ = id => document.getElementById(id);
+  $("ask").onclick = async () => { $("time").value = await (await fetch("/time")).json(); };
+  $("sum").onclick = async () => {
+    try { $("total").value = await add(Number($("a").value), Number($("b").value)); }
+    catch (e) { $("total").value = e.message; }
+  };
+  function tick(n) { $("n").value = n; }
+</script>
+</html>

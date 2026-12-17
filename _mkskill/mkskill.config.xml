@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mkskill>
+  <project id="main" name="quevu-webview" project-type="Go-Module">
+    <meta>
+      <module>github.com/pablo-botella/quevu-webview</module>
+      <license>MIT</license>
+      <description>A web page in a tab of a quevu window, for Go: pages the program serves itself from an http.Handler with no port and no sockets, an HTML string or an address, with functions of the program the page can call. Uses the engine of the system (WebView2, WebKitGTK, WKWebView). Use when working with github.com/pablo-botella/quevu-webview (package qwebview).</description>
+    </meta>
+  </project>
+</mkskill>
