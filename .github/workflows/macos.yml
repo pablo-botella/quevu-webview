@@ -14,19 +14,8 @@ jobs:
   webview:
     runs-on: macos-latest
     timeout-minutes: 30
-    defaults:
-      run:
-        working-directory: quevu-webview
     steps:
-      # Side by side, as the replace line of go.mod expects them.
       - uses: actions/checkout@v4
-        with:
-          path: quevu-webview
-      - uses: actions/checkout@v4
-        with:
-          repository: ${{ github.repository_owner }}/quevu
-          ref: alpha
-          path: quevu
       - uses: actions/setup-go@v5
         with:
           go-version: stable
