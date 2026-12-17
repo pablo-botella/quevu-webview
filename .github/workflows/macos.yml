@@ -1,0 +1,38 @@
+# macOS: builds the module on a Mac and runs its tests, which open real
+# windows with the real engine. Runs when alpha is pushed, or by hand.
+name: macos
+
+on:
+  push:
+    branches: [alpha]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  webview:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: quevu-webview
+    steps:
+      # Side by side, as the replace line of go.mod expects them.
+      - uses: actions/checkout@v4
+        with:
+          path: quevu-webview
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/quevu
+          ref: alpha
+          path: quevu
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - run: go vet ./...
+      - run: go build ./...
+      - name: build for Intel
+        run: GOARCH=amd64 CGO_ENABLED=1 go build ./...
+      - run: go test -v -count=1 -timeout 15m ./...
