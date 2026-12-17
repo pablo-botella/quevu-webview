@@ -31,6 +31,7 @@ typedef struct engine {
     pending        *waiting;
     int             sent;    /* the program is taking the tab somewhere      */
     int             outside; /* a page of others is on its way to the tab    */
+    int             mixed;   /* the page in the tab has had a frame of others */
     NSMutableArray *frames;  /* pages of the program that frames may ask for */
 } engine;
 
@@ -44,6 +45,15 @@ static NSString *str(const char *s)
 static BOOL is_own(NSURL *u)
 {
     return [[u scheme] isEqualToString:str(qw_scheme())] && [[u host] isEqualToString:@"app"];
+}
+
+/* Whether an address is of neither the program nor the page itself. */
+static BOOL is_foreign(NSURL *u)
+{
+    NSString *scheme = [[u scheme] lowercaseString];
+    /* These three are written by the page. */
+    return !is_own(u) && ![scheme isEqualToString:@"about"] && ![scheme isEqualToString:@"data"] &&
+           ![scheme isEqualToString:@"blob"];
 }
 
 static void engine_unref(engine *e)
@@ -177,8 +187,10 @@ static void *read_body(NSURLRequest *req, size_t *n)
     w->task = [task retain];
     /*
      * A page for the tab or for a frame went through the delegate. Anything
-     * else may come from a frame of others inside a page of ours, and has to
-     * carry its own proof.
+     * else is of our page while nobody else has been in it. Once it has had
+     * a frame of others it may come from there, and has to carry its own
+     * proof: WebKit does not say who asks, and a script or a style of our
+     * own may come without a word about it.
      */
     vetted = is_own([req URL]) && [[req URL] isEqual:[req mainDocumentURL]];
     if (!vetted) {
@@ -186,6 +198,8 @@ static void *read_body(NSURLRequest *req, size_t *n)
         if (at != NSNotFound) {
             vetted = 1;
             [e->frames removeObjectAtIndex:at];
+        } else {
+            vetted = !e->mixed && is_own([req mainDocumentURL]);
         }
     }
     w->id = qw_emit_request(e->web, utf8([req HTTPMethod]), utf8([[req URL] absoluteString]), qw_take(&headers), body,
@@ -248,6 +262,8 @@ static void *read_body(NSURLRequest *req, size_t *n)
     }
     if (own && allowed && !whole)
         [e->frames addObject:[[action request] URL]];
+    if (!whole && is_foreign([[action request] URL]))
+        e->mixed = 1;
     if (whole && own)
         e->sent = 0;
     if (whole && allowed)
@@ -261,6 +277,7 @@ static void *read_body(NSURLRequest *req, size_t *n)
     (void)navigation;
     [e->frames removeAllObjects];
     e->outside = 0;
+    e->mixed = 0;
 }
 
 - (void)webView:(WKWebView *)view didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error
