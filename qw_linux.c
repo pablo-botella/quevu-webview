@@ -1,4 +1,4 @@
-//go:build cgo && !quevu_nogui
+//go:build cgo && !android && !quevu_nogui
 
 /*
  * qw_linux - the engine of Linux: WebKitGTK.

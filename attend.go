@@ -265,7 +265,7 @@ func bridge(origin, key string, names []string) string {
 	return fmt.Sprintf(`(function (origin, key, names) {
   "use strict";
   if (window !== window.top || location.protocol + "//" + location.host !== origin) return;
-  var port = window.chrome && window.chrome.webview || window.webkit && window.webkit.messageHandlers.quevu;
+  var port = window.chrome && window.chrome.webview || window.webkit && window.webkit.messageHandlers.quevu || window.quevu;
   var waiting = new Map(), page = Math.random().toString(36).slice(2) + Date.now().toString(36), n = 0;
   Object.defineProperty(window, "__quevu", {value: function (id, ok, value) {
     var w = waiting.get(id);

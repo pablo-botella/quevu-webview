@@ -16,9 +16,10 @@
 // program can do something in the page. Neither uses sockets.
 //
 // The page is drawn by the engine the system brings: WebView2 (Edge) on
-// Windows, WebKitGTK on Linux, WKWebView (Safari) on macOS. It is looked
-// for when the tab opens, so a program with this package starts on a
-// machine that has none: the tab ends with ErrNoEngine.
+// Windows, WebKitGTK on Linux, WKWebView (Safari) on macOS, the WebView of
+// the system on Android. It is looked for when the tab opens, so a program
+// with this package starts on a machine that has none: the tab ends with
+// ErrNoEngine.
 //
 // It is a module apart from quevu so that a program that shows no pages
 // carries nothing of this.
@@ -41,8 +42,8 @@ import (
 )
 
 // ErrNoEngine is how a tab ends where there is nothing to draw a page
-// with: WebView2 or WebKitGTK is not installed, or the program was built
-// without cgo.
+// with: WebView2 or WebKitGTK is not installed, the WebView of Android is
+// missing or too old, or the program was built without cgo.
 var ErrNoEngine = errors.New("qwebview: there is no web engine on this machine")
 
 var errNoAnswer = errors.New("qwebview: the web engine does not answer")
@@ -133,9 +134,11 @@ func (s *scheme) set(name string) error {
 
 // Scheme gives a name to the protocol the pages of a Handler live at, which
 // is "quevu" otherwise: with Scheme("orders") they are at "orders://app".
-// There is one for the whole program, and it has to be said before the
-// first Open. What pages keep, as localStorage, belongs to the name: with
-// another they start with nothing.
+// Android has no protocols of a program's own, and there they are at
+// "https://orders.localhost", an address no network has. There is one for
+// the whole program, and it has to be said before the first Open. What
+// pages keep, as localStorage, belongs to the name: with another they
+// start with nothing.
 func Scheme(name string) error { return protocol.set(name) }
 
 // An Option changes how a tab is opened.
@@ -182,8 +185,8 @@ func DevTools() Option { return func(c *config) { c.devtools = true } }
 // DataDir says in which folder the engine keeps what pages leave behind:
 // cookies, local storage, its cache. Without it, it is a folder with the
 // name of the program in the one the system has for caches. Tabs with the
-// same folder share it all, as the tabs of a browser do. On macOS the
-// system chooses the place and this is ignored.
+// same folder share it all, as the tabs of a browser do. On macOS and on
+// Android the system chooses the place and this is ignored.
 func DataDir(dir string) Option { return func(c *config) { c.data = dir } }
 
 // Place passes on options of the tab itself, such as qui.Weight.
@@ -233,7 +236,7 @@ func Open(w *qui.Window, name string, src Source, opts ...Option) *Tab {
 	t := &Tab{key: rand.Text(), done: make(chan struct{})}
 	proto := protocol.use()
 	if src.handler != nil {
-		src.home = proto + "://app/"
+		src.home = servedOrigin(proto) + "/"
 	}
 	home, err := url.Parse(src.home)
 	if err != nil {
@@ -242,14 +245,14 @@ func Open(w *qui.Window, name string, src Source, opts ...Option) *Tab {
 		return t
 	}
 	t.home = home
-	if runtime.GOOS != "darwin" {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "android" {
 		// If it cannot be, the engine goes on without keeping anything.
 		os.MkdirAll(cfg.data, 0o700)
 	}
 	p := setup{
 		scheme:   proto,
 		home:     src.home,
-		script:   bridge(originOf(home), t.key, cfg.names),
+		script:   bridge(originOf(home), t.key, cfg.names) + sending(originOf(home), src.handler != nil),
 		data:     cfg.data,
 		serves:   src.handler != nil,
 		devtools: cfg.devtools,
@@ -349,6 +352,15 @@ func defaultData() string {
 		name = strings.TrimSuffix(filepath.Base(exe), ".exe")
 	}
 	return filepath.Join(dir, name, "webview")
+}
+
+// servedOrigin is where the pages of a Handler live. qw_set_scheme in
+// qw_shared.c says the same.
+func servedOrigin(proto string) string {
+	if runtime.GOOS == "android" {
+		return "https://" + proto + ".localhost"
+	}
+	return proto + "://app"
 }
 
 // originOf is the origin of an address as a page would tell it from its
