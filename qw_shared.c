@@ -1,4 +1,4 @@
-//go:build cgo && (windows || darwin || (linux && !android && !quevu_nogui))
+//go:build cgo && (windows || darwin || (linux && !quevu_nogui))
 
 /* qw_shared - the two lanes between the program and the engine. See qw.h. */
 #include <stdio.h>
@@ -190,12 +190,25 @@ void qw_reply(qw_web *w, uint64_t id, int status, const char *reason, const char
     post(w, c);
 }
 
-static char the_scheme[64] = "quevu", the_origin[80] = "quevu://app";
+/*
+ * Android has no protocols of a program's own: there the pages live at an
+ * address of https that no network has, which the WebView asks the program
+ * for. servedOrigin in webview.go says the same.
+ */
+#ifdef __ANDROID__
+#define ORIGIN "https://%s.localhost"
+#define FIRST "https://quevu.localhost"
+#else
+#define ORIGIN "%s://app"
+#define FIRST "quevu://app"
+#endif
+
+static char the_scheme[64] = "quevu", the_origin[80] = FIRST;
 
 void qw_set_scheme(const char *name)
 {
     snprintf(the_scheme, sizeof the_scheme, "%s", name);
-    snprintf(the_origin, sizeof the_origin, "%s://app", name);
+    snprintf(the_origin, sizeof the_origin, ORIGIN, name);
 }
 
 const char *qw_scheme(void)

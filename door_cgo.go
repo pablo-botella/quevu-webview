@@ -1,4 +1,4 @@
-//go:build cgo && (windows || darwin || (linux && !android && !quevu_nogui))
+//go:build cgo && (windows || darwin || (linux && !quevu_nogui))
 
 package qwebview
 
@@ -6,7 +6,8 @@ package qwebview
 #cgo CFLAGS: -Wall
 #cgo windows CFLAGS: -DUNICODE -D_UNICODE -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00
 #cgo windows LDFLAGS: -lole32 -luuid -lshlwapi -ladvapi32 -luser32
-#cgo linux LDFLAGS: -ldl -lpthread
+#cgo linux,!android LDFLAGS: -ldl -lpthread
+#cgo android LDFLAGS: -llog -landroid
 #cgo darwin CFLAGS: -Wno-deprecated-declarations
 #cgo darwin LDFLAGS: -framework Cocoa -framework WebKit
 #include <stdlib.h>

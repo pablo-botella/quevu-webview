@@ -1,4 +1,4 @@
-//go:build cgo && (windows || darwin || (linux && !android && !quevu_nogui))
+//go:build cgo && (windows || darwin || (linux && !quevu_nogui))
 
 package qwebview
 
@@ -40,12 +40,19 @@ func TestMain(m *testing.M) {
 		case run := <-mainThread:
 			run()
 		case c := <-code:
+			if runtime.GOOS == "android" {
+				// What was said last is still on its way to the log.
+				time.Sleep(500 * time.Millisecond)
+			}
 			os.Exit(c)
 		}
 	}
 }
 
 var mainThread = make(chan func())
+
+// served is where the pages of the handlers of these tests live.
+var served = servedOrigin("wvtest")
 
 const patience = 60 * time.Second
 
@@ -99,6 +106,7 @@ func (e ear) wait(t *testing.T, tab *Tab, want string) {
 			t.Fatalf("the page says %q, want %q", got, want)
 		}
 	case <-tab.Done():
+		noEngine(t, tab)
 		t.Fatalf("the tab is over: %v", tab.Err())
 	case <-time.After(patience):
 		t.Fatalf("the page never said %q", want)
@@ -109,8 +117,17 @@ func waitOver(t *testing.T, tab *Tab) {
 	t.Helper()
 	select {
 	case <-tab.Done():
+		noEngine(t, tab)
 	case <-time.After(patience):
 		t.Fatal("the tab is not over")
+	}
+}
+
+// noEngine skips a test where there is nothing to draw a page with.
+func noEngine(t *testing.T, tab *Tab) {
+	t.Helper()
+	if tab.Err() == ErrNoEngine {
+		t.Skip(ErrNoEngine)
 	}
 }
 
@@ -289,7 +306,7 @@ func TestAStrangerAtTheBridge(t *testing.T) {
 		fmt.Fprintf(w, `<script>
   let s = typeof window.tell, sent = 0;
   const text = JSON.stringify({id: "x", name: "tell", args: ["intruder"]});
-  for (const port of [() => window.chrome.webview, () => window.webkit.messageHandlers.quevu])
+  for (const port of [() => window.chrome.webview, () => window.webkit.messageHandlers.quevu, () => window.quevu])
     try { port().postMessage(text); sent++; } catch (e) {}
   (async () => {
     for (const policy of ["no-referrer", "unsafe-url"]) {
@@ -310,7 +327,7 @@ func TestAStrangerAtTheBridge(t *testing.T) {
     document.documentElement.append(link);
     link.click();
   })();
-</script>`, origin)
+</script>`, served)
 	}))
 	defer stranger.Close()
 	mux := http.NewServeMux()
@@ -404,7 +421,7 @@ func TestAStrangerInTheTab(t *testing.T) {
 			return
 		}
 		if r.URL.Path == "/redirect" {
-			http.Redirect(w, r, origin+"/read/redirect", http.StatusFound)
+			http.Redirect(w, r, served+"/read/redirect", http.StatusFound)
 			return
 		}
 		w.Header().Set("Content-Type", "text/html")
@@ -433,7 +450,7 @@ func TestAStrangerInTheTab(t *testing.T) {
   try { location.href = "/redirect"; } catch (e) {}
   await new Promise(done => setTimeout(done, 500));
   fetch("/said?s=" + encodeURIComponent(s), {keepalive: true});
-})()</script>`, origin)
+})()</script>`, served)
 	}))
 	defer stranger.Close()
 

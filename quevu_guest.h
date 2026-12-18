@@ -19,7 +19,8 @@
  *   time. Any of them but destroy may be null.
  * - Only create, and what is run with quevu_ui_call, may run a message
  *   loop of their own (a native file dialog does; so does waiting for an
- *   engine to start). The rest must return at once.
+ *   engine to start). The rest must return at once. On Android nobody
+ *   may: see quevu_android.
  * - The window is alive while create or a call runs, and messages keep
  *   arriving: resize, show, focus and style may come in the middle of a
  *   call of a guest that is already there. destroy may not: closing that
@@ -31,10 +32,14 @@
  *   parent, and not straight on parent: what the controls on parent say
  *   goes to the window, not to the guest. On Windows that container needs
  *   WS_EX_CONTROLPARENT for the Tab key to walk into it. On Linux parent
- *   takes one widget, and gives it all the place there is.
+ *   takes one widget, and gives it all the place there is. On Android it
+ *   is a FrameLayout of that guest alone.
  * - GTK and Cocoa do the fonts, the scale and the walk with the Tab key by
  *   themselves: there style is never called, and focus only with
- *   QUEVU_FOCUS_DIRECT.
+ *   QUEVU_FOCUS_DIRECT. Android does the same, but a view keeps the
+ *   colors and the size of the letters it was made with: there style is
+ *   called when the user changes one of them, and a guest takes the new
+ *   ones by making its views again.
  */
 #ifndef QUEVU_GUEST_H
 #define QUEVU_GUEST_H
@@ -56,6 +61,8 @@ extern "C" {
 #define QUEVU_KEY_TAB    3u
 #define QUEVU_KEY_F3     4u
 #define QUEVU_KEY_FIND   5u /* Ctrl+F; Command+F on macOS */
+#define QUEVU_KEY_BACK   6u /* Back, on Android: the guest in front is
+                             * asked, wherever the keyboard is */
 
 #define QUEVU_MOD_SHIFT 1u
 #define QUEVU_MOD_CTRL  2u
@@ -68,8 +75,10 @@ extern "C" {
 typedef struct quevu_site {
     uint32_t size;
     uint32_t dpi;    /* 96 is 100%; 0 where the system does the scaling   */
-    void    *parent; /* where to live: HWND, GtkContainer or NSView       */
-    void    *window; /* the main window: HWND, GtkWindow or NSWindow      */
+    void    *parent; /* where to live: HWND, GtkContainer, NSView or, on
+                      * Android, ViewGroup                                */
+    void    *window; /* the main window: HWND, GtkWindow, NSWindow or, on
+                      * Android, the address of a quevu_android           */
     void    *font;   /* the font of the interface: HFONT; may be null     */
     void    *host;   /* for the functions below                           */
     /*
@@ -78,7 +87,78 @@ typedef struct quevu_site {
      * keys do not go through the window needs it.
      */
     void (*leave)(void *host, int32_t backward);
+    /*
+     * Sends something to the program: op and the bytes mean what the two
+     * ends of the guest agree on. The bytes are copied and it returns at
+     * once. What is sent arrives in order, and all of it before the
+     * program hears that the tab is over. Only on the thread of the
+     * window, from create, also one that fails, until destroy returns. A
+     * window older than this field gives a site whose size does not reach
+     * it.
+     */
+    void (*emit)(void *host, uint32_t op, const void *data, uint32_t len);
 } quevu_site;
+
+/* What a screen opened with the start of quevu_android ended with. */
+typedef void (*quevu_answer)(void *ctx, int32_t result, void *intent);
+
+/*
+ * Android. The window is an Activity there, and one does not last: the
+ * system destroys it and makes another when it sees fit, and for a while
+ * there may be none. The window of quevu goes on through all that, and so
+ * does parent, which moves from one to the next. That is why window is not
+ * the Activity but this, which stays in its place while the window is there.
+ *
+ * All of it, the functions too, is for the thread of the window and no
+ * other. An object that is given to a function is good until it returns:
+ * whoever wants to keep it makes a global reference. parent is one
+ * already, good until destroy returns.
+ *
+ * A guest that needs classes of its own keeps them, compiled, in a file
+ * called quevu_android.dex in the folder of its Go package: quevu-apk puts
+ * those of every package of the program in the APK. FindClass finds them
+ * from create and from a quevu_call: what it gives is to be kept.
+ */
+typedef struct quevu_android {
+    uint32_t size;
+    void    *env;      /* the JNIEnv of this thread                       */
+    void    *app;      /* the Application, a Context that is always there */
+    void    *activity; /* the Activity of the moment, or null: read it here
+                        * each time. Views are made with the context of
+                        * parent, which follows it.                       */
+    /*
+     * Opens a screen of somebody else with an Intent, as the picker of
+     * files of the system is, and returns at once: 1, or 0 if it could
+     * not. host is the one of the site of the guest that asks, or null
+     * from a call without a tab.
+     *
+     * answer is called once, always. With what comes back: the result,
+     * where -1 is RESULT_OK, and an Intent or null. Or with 0 and null: if
+     * nothing could be opened, because nobody takes that Intent or the
+     * program is not on the screen, before start returns; and if the tab
+     * or the window goes first, before destroy.
+     */
+    int32_t (*start)(void *host, void *intent, quevu_answer answer, void *ctx);
+    /*
+     * There is one message loop, the one of the system, and no other can
+     * run inside it. So a quevu_call that has to wait says with hold that
+     * it is not over, and returns; release says that it is, with the number
+     * hold gave. Between the two all is as if the function had not
+     * returned: its tab does not close, the next call waits, and so does
+     * Quit, though that one closes first what start opened, so whoever
+     * waits for an answer has it at once.
+     *
+     * release may come before the function returns. The second time, or
+     * with another number, it does nothing. If it never comes the call is
+     * never over, and no other runs. hold out of a quevu_call gives 0.
+     *
+     * The Activity may go and come back in between: the call goes on, and
+     * the answer arrives by the next one. If the system ends the process
+     * all of it is lost with the window, and nobody is told.
+     */
+    uint32_t (*hold)(void);
+    void (*release)(uint32_t call);
+} quevu_android;
 
 /* A guest. The window copies it; ctx goes back as it came. */
 typedef struct quevu_guest {

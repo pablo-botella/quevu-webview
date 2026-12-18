@@ -4,8 +4,15 @@ Go package `github.com/pablo-botella/quevu-webview`, imported as
 `qwebview`. It is a guest of a tab of `quevu/qui` (`Window.OpenHost`),
 written in C and Objective-C behind cgo, with no third-party library: one
 file per system talks to its engine (`qw_windows.c`, `qw_linux.c`,
-`qw_darwin.m`) and `qw_shared.c` holds the two lanes. Commands go down and
-events come up through a queue; the C never calls Go.
+`qw_darwin.m`, `qw_android.c`) and `qw_shared.c` holds the two lanes.
+Commands go down and events come up through a queue; the C never calls Go.
+
+On Android the page lives in Java: `android/java`, which
+`android/classes.sh` turns into `quevu_android.dex`, the file `quevu-apk`
+puts in the package; make it again after changing the Java. The
+interfaces in `org/chromium/support_lib_boundary` are the WebView's own,
+found by their names: do not rename them. `send_android.go` is the script
+that brings the bodies of requests, which the WebView does not give.
 
 `quevu_guest.h` is a copy of the one in `quevu/qui`: change it there.
 `WebView2.h` is Microsoft's (BSD, see `WebView2.LICENSE`): leave it as is.
@@ -31,7 +38,19 @@ not:
   the tab. A browser does not know it, and another copy of the program
   answers its own pages and not these. The program can give it another
   name, one for all its tabs and before the first one:
-  `qwebview.Scheme("orders")` and they live at `orders://app`.
+  `qwebview.Scheme("orders")` and they live at `orders://app`. Android has
+  no protocols of a program's own: there they live at
+  `https://quevu.localhost` (`https://orders.localhost`), an address no
+  network has, which the WebView asks the program for.
+
+On Android the WebView does not give the program the body of what a page
+sends. A script that comes with every page of the program hands it over
+just before, for `fetch`, `XMLHttpRequest`, forms and `sendBeacon`. What a
+worker sends arrives without its body, and so does a synchronous
+`XMLHttpRequest` with a `Blob` or a `FormData`. The WebView takes no
+redirection from the program either: quevu follows those of pages and
+those within its origin, as on the other systems, but a picture or a
+`fetch` that the handler sends to another origin gets a 502.
 
 ## Between the page and the program
 
@@ -56,8 +75,8 @@ const total = await add(2, 3) // from the page to the program
 | Option | Effect |
 |---|---|
 | `Func(name, fn)` | Gives the page a function of the program |
-| `DevTools()` | Lets the user open the developer tools |
-| `DataDir(dir)` | Where cookies, local storage and cache are kept. By default, a folder with the name of the program in the one for caches. Ignored on macOS |
+| `DevTools()` | Lets the user open the developer tools. On Android, from `chrome://inspect` on a computer, and for every tab of the program once one asks |
+| `DataDir(dir)` | Where cookies, local storage and cache are kept. By default, a folder with the name of the program in the one for caches. Ignored on macOS and Android |
 | `Place(opts...)` | Options of the tab: `Place(qui.Weight(10))` |
 
 | Method | Effect |
@@ -81,7 +100,7 @@ there, or the user followed a link. Such a page:
 If the program has to talk with pages of others, it does it as any other
 program: with an `http.Server` at a port, and the checks that needs.
 
-On Windows and macOS a request of your own pages is known by its
+On Windows, macOS and Android a request of your own pages is known by its
 `Origin` or its `Referer`, so do not give them a `no-referrer` policy.
 
 On Windows, once a page of yours has a frame with a page of others, its
@@ -100,6 +119,7 @@ there is none the program still runs, and the tab ends with `ErrNoEngine`.
 | Windows | WebView2 (Edge) | gcc, as quevu itself | The WebView2 runtime, 110 or later: part of Windows 11, and of most Windows 10 |
 | Linux | WebKitGTK | What quevu itself needs | `libwebkit2gtk-4.1` (or `4.0`), 2.36 or later |
 | macOS | WKWebView (Safari) | The command line tools of Xcode | Nothing |
+| Android | The WebView of the system (Chromium) | What quevu itself needs, and `quevu-apk` for the package | A WebView with scripts at the start of a page and message listeners, as those of recent years |
 
 State of each one:
 
@@ -111,3 +131,8 @@ State of each one:
 - **macOS**: built for Apple silicon and Intel, and its tests pass with the
   real engine on the machines of GitHub, on Apple silicon. Nobody has used
   it on a Mac yet.
+- **Android**: tested in emulators. With Android 16 and its WebView 133
+  the tests pass, and the keyboard, choosing files, Back, turning the
+  screen and the fall of the process that draws the page (the tab starts
+  again at home) were tried by hand. An Android 8 with no WebView ends the
+  tab with `ErrNoEngine`, as it should. Not on a phone yet.
