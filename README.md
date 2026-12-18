@@ -126,7 +126,7 @@ there is none the program still runs, and the tab ends with `ErrNoEngine`.
 | Windows | WebView2 (Edge) | gcc, as quevu itself | The WebView2 runtime, 110 or later: part of Windows 11, and of most Windows 10 |
 | Linux | WebKitGTK | What quevu itself needs | `libwebkit2gtk-4.1` (or `4.0`), 2.36 or later |
 | macOS | WKWebView (Safari) | The command line tools of Xcode | Nothing |
-| Android | The WebView of the system (Chromium) | What quevu itself needs, and `quevu-apk` for the package | A WebView with scripts at the start of a page and message listeners, as those of recent years |
+| Android | The WebView of the system (Chromium) | What quevu itself needs, and `quevu-apk` for the package: with `-http` if a tab opens pages of http, which Android refuses otherwise | A WebView with scripts at the start of a page and message listeners, as those of recent years |
 
 State of each one:
 
