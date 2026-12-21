@@ -238,11 +238,11 @@ static void *read_body(NSURLRequest *req, size_t *n)
 }
 
 /*
- * The tab, or a frame in it, goes to another page. To one of the program it
- * goes from another of the program, or because the program says so, or back
- * to where it was; a page of others cannot send it there. WebKit does not
- * tell a redirection from a link, so nothing but the program goes home
- * while a page of others is on its way.
+ * The tab, or a frame in it, goes to another page: one of the program or
+ * one a page wrote itself, and no other. A link that asks for another
+ * window opens none. The program is told of what is not followed. To a page
+ * of the program the tab goes from another of the program, or because the
+ * program says so, or back to where it was.
  */
 - (void)webView:(WKWebView *)view
     decidePolicyForNavigationAction:(WKNavigationAction *)action
@@ -255,6 +255,13 @@ static void *read_body(NSURLRequest *req, size_t *n)
     BOOL allowed = YES;
 
     (void)view;
+    if (![action targetFrame] || is_foreign([[action request] URL])) {
+        decide(WKNavigationActionPolicyCancel);
+        if (e->web)
+            qw_emit_away(e->web, utf8([[[action request] URL] absoluteString]),
+                         ![action targetFrame] ? QW_AWAY_WINDOW : whole ? QW_AWAY_PAGE : QW_AWAY_RESOURCE);
+        return;
+    }
     if (own && !(whole && (e->sent || again))) {
         WKSecurityOrigin *from = [[action sourceFrame] securityOrigin];
         allowed = [[from protocol] isEqualToString:str(qw_scheme())] && [[from host] isEqualToString:@"app"] &&
@@ -290,7 +297,10 @@ static void *read_body(NSURLRequest *req, size_t *n)
 
 /* ---- what a browser does around a page ---- */
 
-/* A page that wants another window gets this one. */
+/*
+ * A page wants another window. In a tab of the program nothing opens, and
+ * the program is told; in one of outside it gets this one.
+ */
 - (WKWebView *)webView:(WKWebView *)view
     createWebViewWithConfiguration:(WKWebViewConfiguration *)config
                forNavigationAction:(WKNavigationAction *)action
@@ -298,7 +308,11 @@ static void *read_body(NSURLRequest *req, size_t *n)
 {
     (void)config;
     (void)features;
-    if (e->web)
+    if (!e->web)
+        return nil;
+    if (qw_serves(e->web))
+        qw_emit_away(e->web, utf8([[[action request] URL] absoluteString]), QW_AWAY_WINDOW);
+    else
         [view loadRequest:[action request]];
     return nil;
 }
@@ -479,8 +493,12 @@ static int32_t create(void *ctx, const quevu_site *site)
         e->helper->e = e;
         e->frames = [[NSMutableArray alloc] init];
 
-        /* Only what the user does opens windows, and they open here. */
-        [[config preferences] setJavaScriptCanOpenWindowsAutomatically:NO];
+        /*
+         * In a tab of outside only what the user does opens windows, and
+         * they open here. In one of the program nothing opens, so there is
+         * nothing to hold back: the program decides.
+         */
+        [[config preferences] setJavaScriptCanOpenWindowsAutomatically:qw_serves(web) ? YES : NO];
         if (qw_devtools(web))
             [[config preferences] setValue:@YES forKey:@"developerExtrasEnabled"];
         /* After the view exists it would be too late to say who answers. */

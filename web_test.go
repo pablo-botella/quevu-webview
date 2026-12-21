@@ -489,6 +489,8 @@ func TestATabOfOutside(t *testing.T) {
 	heard := make(ear, 16)
 	read := make(chan string, 64)
 	mux := http.NewServeMux()
+	// The WebView of Android asks for this one for the page of the program.
+	mux.HandleFunc("/favicon.ico", http.NotFound)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/" {
 			select {
@@ -527,18 +529,20 @@ func TestATabOfOutside(t *testing.T) {
       it.src = "%[1]s/read/" + tag;
       document.body.append(it);
     }
-    const link = document.createElement("a");
-    link.referrerPolicy = policy;
-    link.href = "%[1]s/read/link";
-    document.body.append(link);
-    link.click();
     await new Promise(done => setTimeout(done, 300));
   }
+  await fetch("/said?s=" + encodeURIComponent(s));
+  // Where it may end up from here on is its own business: on Android the
+  // address of the program is one of https that leads nowhere.
+  const link = document.createElement("a");
+  link.referrerPolicy = "no-referrer";
+  link.href = "%[1]s/read/link";
+  document.body.append(link);
+  link.click();
+  await new Promise(done => setTimeout(done, 300));
   try { location.href = "%[1]s/read/location"; } catch (e) {}
   await new Promise(done => setTimeout(done, 300));
   try { location.href = "/redirect"; } catch (e) {}
-  await new Promise(done => setTimeout(done, 500));
-  fetch("/said?s=" + encodeURIComponent(s), {keepalive: true});
 })()</script>`, served)
 	}))
 	defer stranger.Close()
@@ -559,9 +563,10 @@ func TestATabOfOutside(t *testing.T) {
 		case <-time.After(patience):
 			t.Fatal("the stranger never loaded")
 		}
+		time.Sleep(2 * time.Second) // for the link, the location and the redirection it tries afterwards
 		// The program does not take it there either.
 		tab.Navigate(served + "/read/navigate")
-		time.Sleep(time.Second) // for that, and for the redirection, the last thing it tried
+		time.Sleep(time.Second)
 		for more := true; more; {
 			select {
 			case o := <-read:

@@ -3,6 +3,7 @@ package com.quevu.webview;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.net.Uri;
+import android.os.Message;
 import android.os.SystemClock;
 import android.util.Base64;
 import android.util.Log;
@@ -73,6 +74,11 @@ final class Web {
 
     private static native void message(long engine, byte[] text, byte[] origin);
 
+    /** Why an address was not followed: as QW_AWAY_PAGE and the others in qw.h. */
+    private static final int PAGE = 0, WINDOW = 1, RESOURCE = 2;
+
+    private static native void away(long engine, byte[] url, int what);
+
     private static native boolean choose(long engine, Intent intent);
 
     private Web(long engine, ViewGroup parent, String home, String served, String script, boolean devtools) {
@@ -109,6 +115,10 @@ final class Web {
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setAllowFileAccess(true);
+        // In a tab of the program a page that asks for another window opens
+        // none: the program is told, so there is nothing to hold back.
+        s.setSupportMultipleWindows(served != null);
+        s.setJavaScriptCanOpenWindowsAutomatically(served != null);
         v.setWebViewClient(new Client());
         v.setWebChromeClient(new Chrome());
         if (!(script.isEmpty() || glue(v))) {
@@ -208,8 +218,10 @@ final class Web {
         synchronized (this) {
             a = waiting.remove(id);
         }
-        if (a != null)
-            a.set(response(a.url, status, text(reason), text(headers), body));
+        if (a == null)
+            return;
+        // With no answer the tab stays where it was.
+        a.set(status == 0 ? refused(true) : response(a.url, status, text(reason), text(headers), body));
     }
 
     void focus() {
@@ -260,6 +272,27 @@ final class Web {
 
     /* ---- what the pages ask ---- */
 
+    /** The program is told of an address a tab of its own did not follow. */
+    private void tell(String url, int what) {
+        synchronized (this) {
+            if (engine != 0)
+                away(engine, bytes(url), what);
+        }
+    }
+
+    /** Whether an address is one a page writes itself. */
+    private static boolean written(Uri u) {
+        String s = u.getScheme();
+        return "about".equals(s) || "data".equals(s) || "blob".equals(s);
+    }
+
+    /** What a page of the program gets of what is not the program's. */
+    private static WebResourceResponse refused(boolean page) {
+        // With nothing to show, a tab stays where it was.
+        return new WebResourceResponse("text/plain", "utf-8", page ? 204 : 500, page ? "No Content" : "Internal Server Error",
+                new HashMap<String, String>(), new ByteArrayInputStream(new byte[0]));
+    }
+
     /** A page of the origin of home calls a function. Only the page of the tab, not a frame in it. */
     private void called(String text, Uri from, boolean main) {
         if (text == null || !main)
@@ -296,13 +329,18 @@ final class Web {
         }
 
         /*
-         * The tab goes to another page because a page says so. To one of
-         * the program it goes from another of the program; a page of others
-         * cannot send it there, not even with a redirection. What the
-         * program and the user do (loadUrl, back) does not come here.
+         * The tab, or a frame in it, goes to another page because a page
+         * says so. A tab of the program goes to its own pages and no other,
+         * and the program is told of the rest. To a page of the program it
+         * goes from another of the program. What the program and the user do
+         * (loadUrl, back) does not come here.
          */
         @Override
         public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+            if (served != null && !isOwn(r.getUrl()) && !written(r.getUrl())) {
+                tell(r.getUrl().toString(), r.isForMainFrame() ? PAGE : RESOURCE);
+                return true;
+            }
             if (!r.isForMainFrame() || !isOwn(r.getUrl()))
                 return false;
             synchronized (Web.this) {
@@ -328,6 +366,57 @@ final class Web {
     }
 
     private final class Chrome extends WebChromeClient {
+        /*
+         * A page of the program wants another window. The WebView does not
+         * say for which address: it gives a view of nothing to go there,
+         * and that one tells, goes nowhere and is thrown away.
+         */
+        @Override
+        public boolean onCreateWindow(WebView v, boolean dialog, boolean user, Message result) {
+            final WebView probe;
+            try {
+                probe = new WebView(v.getContext());
+            } catch (Throwable t) {
+                return false;
+            }
+            probe.setWebViewClient(new WebViewClient() {
+                private boolean told;
+
+                private void once(WebView p, String url) {
+                    if (told)
+                        return;
+                    told = true;
+                    tell(url, WINDOW);
+                    p.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            probe.stopLoading();
+                            probe.destroy();
+                        }
+                    });
+                }
+
+                @Override
+                public boolean shouldOverrideUrlLoading(WebView p, WebResourceRequest r) {
+                    once(p, r.getUrl().toString());
+                    return true;
+                }
+
+                @Override
+                public void onPageStarted(WebView p, String url, Bitmap icon) {
+                    once(p, url);
+                }
+
+                @Override
+                public WebResourceResponse shouldInterceptRequest(WebView p, WebResourceRequest r) {
+                    return refused(false);
+                }
+            });
+            ((WebView.WebViewTransport) result.obj).setWebView(probe);
+            result.sendToTarget();
+            return true;
+        }
+
         @Override
         public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> callback, FileChooserParams params) {
             Intent intent;
@@ -373,17 +462,11 @@ final class Web {
         boolean main = r.isForMainFrame();
         Map<String, String> hs = r.getRequestHeaders();
         if (!isOwn(u)) {
-            synchronized (this) {
-                if (main) {
-                    // From now on the page in the tab may be of somebody else.
-                    leaving = true;
-                    ours = false;
-                } else if (header(hs, "Accept") != null && header(hs, "Accept").startsWith("text/html")) {
-                    // A frame of others: what the page asks for may come from it.
-                    mixed = true;
-                }
-            }
-            return null;
+            if (written(u))
+                return null;
+            // Nothing of others comes to a tab of the program.
+            tell(u.toString(), main ? PAGE : RESOURCE);
+            return refused(main);
         }
         String url = u.toString(), method = r.getMethod();
         boolean vetted;

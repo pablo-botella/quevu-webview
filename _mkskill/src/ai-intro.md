@@ -20,5 +20,19 @@ interfaces in `org/chromium/support_lib_boundary` are the WebView's own,
 found by their names: do not rename them. `send_android.go` is the script
 that brings the bodies of requests, which the WebView does not give.
 
+What was decided, and is not to be changed without asking: a tab of the
+program (`Open`) and a tab of outside (`OpenURL`) are two kinds, and one
+never turns into the other. The first goes to no page of others and
+brings nothing from another origin; the second has no functions of the
+program and reaches none of its pages. An error is preferred to a leak,
+but nothing that comes from a page or an address of others may make the
+program panic. The door is held twice: the policy every answer of the
+program carries (`policyOf` in `attend.go`), which all engines read the
+same way, and what each engine lets a program refuse (`on_go`,
+`on_frame`, `on_request`, `on_window` in `qw_windows.c`; `on_decide` in
+`qw_linux.c`; `decidePolicyForNavigationAction` in `qw_darwin.m`;
+`shouldOverrideUrlLoading`, `intercept` and `onCreateWindow` in
+`Web.java`). A change keeps both.
+
 `quevu_guest.h` is a copy of the one in `quevu/qui`: change it there.
 `WebView2.h` is Microsoft's (BSD, see `WebView2.LICENSE`): leave it as is.
