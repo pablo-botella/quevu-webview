@@ -387,6 +387,13 @@ static void reply(engine *e, const qw_cmd *c)
     if (!(w = *at))
         return;
     *at = w->next;
+    if (!c->status) {
+        /* It was for a page, and the tab stays where it was. */
+        [w->task didFailWithError:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorCancelled userInfo:nil]];
+        [w->task release];
+        free(w);
+        return;
+    }
     for (; (end = strchr(line, '\n')) != NULL; line = end + 1) {
         char     *value = strstr(line, ": ");
         NSString *name, *before;

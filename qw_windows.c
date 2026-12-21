@@ -568,7 +568,10 @@ static void reply(engine *e, const qw_cmd *c)
     headers = wide(c->headers);
     if (c->nbody)
         body = SHCreateMemStream(c->body, (UINT)c->nbody);
-    if (SUCCEEDED(ICoreWebView2Environment_CreateWebResourceResponse(e->env, body, c->status, reason, headers, &res)) &&
+    /* With nothing to show, the tab stays where it was. */
+    if (SUCCEEDED(ICoreWebView2Environment_CreateWebResourceResponse(e->env, body, c->status ? c->status : 204,
+                                                                     c->status ? reason : L"No Content", headers,
+                                                                     &res)) &&
         res) {
         ICoreWebView2WebResourceRequestedEventArgs_put_Response(w->args, res);
         ICoreWebView2WebResourceResponse_Release(res);

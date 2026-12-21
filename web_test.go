@@ -307,8 +307,13 @@ func (g *went) take(to Away) { g.came <- to }
 // kinds, in whatever order they come.
 func (g *went) wait(t *testing.T, tab *Tab, path string, kinds ...What) Away {
 	t.Helper()
+	return g.waitFor(t, tab, path, func(u string) bool { return strings.HasSuffix(u, path) }, kinds...)
+}
+
+func (g *went) waitFor(t *testing.T, tab *Tab, path string, this func(string) bool, kinds ...What) Away {
+	t.Helper()
 	is := func(to Away) bool {
-		if !strings.HasSuffix(to.URL, path) {
+		if !this(to.URL) {
 			return false
 		}
 		for _, k := range kinds {
@@ -421,9 +426,13 @@ tell("home");
 		tab.Eval("resources()")
 		heard.wait(t, tab, "own picture")
 		heard.wait(t, tab, "resources refused")
-		for _, path := range []string{"/fetch", "/img", "/script", "/iframe", "/css"} {
+		for _, path := range []string{"/fetch", "/img", "/script", "/css"} {
 			told.wait(t, tab, path, Resource)
 		}
+		// Of a frame, WebKit tells only where it lives.
+		told.waitFor(t, tab, "/iframe", func(u string) bool {
+			return strings.HasSuffix(u, "/iframe") || strings.TrimSuffix(u, "/") == stranger.URL
+		}, Resource)
 
 		// Where a page goes.
 		tab.Eval(fmt.Sprintf("location.href = %q", stranger.URL+"/location"))
@@ -442,13 +451,19 @@ tell("home");
 		// Another window, for a page of others or for one of the program.
 		tab.Eval(fmt.Sprintf("window.open(%q)", stranger.URL+"/open"))
 		told.wait(t, tab, "/open", Window)
-		tab.Eval(`link("/target", "_blank")`)
-		told.wait(t, tab, "/target", Window)
-		tab.Eval(`link("/inside", "in")`)
+		tab.Eval(`window.open("/inside")`)
 		if to := told.wait(t, tab, "/inside", Window); to.URL != served+"/inside" {
 			t.Errorf("a window for a page of the program came as %s", to.URL)
 		}
-		still("three windows asked for")
+		// A link with a target that a script presses: WebKit lets it go
+		// unless it was the user who pressed, and then it tells as well.
+		if runtime.GOOS == "windows" || runtime.GOOS == "android" {
+			tab.Eval(`link("/target", "_blank")`)
+			told.wait(t, tab, "/target", Window)
+			tab.Eval(`link("/inside", "in")`)
+			told.wait(t, tab, "/inside", Window)
+		}
+		still("the windows asked for")
 
 		// The program cannot send it out either, and it still goes home.
 		tab.Navigate(stranger.URL + "/navigate")

@@ -69,7 +69,10 @@ void         qw_free(qw_web *w);
 
 void qw_navigate(qw_web *w, const char *url);
 void qw_eval(qw_web *w, const char *js);
-/* Answers a request. If it is no longer there, nothing happens. */
+/*
+ * Answers a request. If it is no longer there, nothing happens. With status
+ * 0 there is no answer: it was for a page, and the tab stays where it was.
+ */
 void qw_reply(qw_web *w, uint64_t id, int status, const char *reason, const char *headers, const void *body,
               size_t nbody);
 /*

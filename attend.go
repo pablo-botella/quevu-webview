@@ -102,6 +102,7 @@ type response struct {
 	status int
 	sent   http.Header // the headers as they were when the status was written
 	body   bytes.Buffer
+	stay   bool // it is no answer: the tab is not to go where it was going
 }
 
 func (r *response) Header() http.Header { return r.header }
@@ -122,6 +123,10 @@ func (r *response) Write(p []byte) (int, error) {
 
 func (a *attendant) request(ev event) {
 	res := a.follow(ev, a.answer(ev))
+	if res.stay {
+		a.t.native.reply(ev.id, 0, "", nil)
+		return
+	}
 	body := res.body.Bytes()
 	if len(body) > 0 && res.sent.Get("Content-Type") == "" {
 		res.sent.Set("Content-Type", http.DetectContentType(body))
@@ -172,11 +177,9 @@ func (a *attendant) follow(ev event, res *response) *response {
 				return res
 			}
 			// The handler sends the tab to a page of others. It does not
-			// go: with nothing to show, it stays where it was.
+			// go, and stays where it was.
 			a.tell(Away{URL: to.String(), What: Page})
-			stay := &response{header: make(http.Header)}
-			stay.WriteHeader(http.StatusNoContent)
-			return stay
+			return &response{stay: true}
 		}
 		if strings.Contains(headerOf(ev.headers, "Accept"), "text/html") && !(same && ev.a != http.MethodGet) {
 			// The way to go without leaving a step behind in the history.

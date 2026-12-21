@@ -38,6 +38,9 @@ typedef void (*scheme_fn)(void *request, void *data);
     X(void *, g_object_get_data, (void *obj, const char *key)) \
     X(void, g_object_set_data, (void *obj, const char *key, void *data)) \
     X(void, g_free, (void *p)) \
+    X(unsigned, g_io_error_quark, (void)) \
+    X(void *, g_error_new_literal, (unsigned domain, int code, const char *message)) \
+    X(void, g_error_free, (void *error)) \
     X(void *, g_malloc, (gsize n)) \
     X(gssize, g_input_stream_read, (void *stream, void *buf, gsize n, void *cancellable, void **error)) \
     X(void *, g_memory_input_stream_new_from_data, (const void *p, gssize n, void (*done)(void *))) \
@@ -72,6 +75,7 @@ typedef void (*scheme_fn)(void *request, void *data);
     X(void, webkit_uri_scheme_response_set_content_type, (void *response, const char *type)) \
     X(void, webkit_uri_scheme_response_set_http_headers, (void *response, void *headers)) \
     X(void, webkit_uri_scheme_request_finish_with_response, (void *request, void *response)) \
+    X(void, webkit_uri_scheme_request_finish_error, (void *request, void *error)) \
     X(void *, webkit_user_content_manager_new, (void)) \
     X(gboolean, webkit_user_content_manager_register_script_message_handler, (void *manager, const char *name)) \
     X(void, webkit_user_content_manager_add_script, (void *manager, void *script)) \
@@ -82,6 +86,9 @@ typedef void (*scheme_fn)(void *request, void *data);
     X(gsize, webkit_web_view_get_type, (void)) \
     X(void *, webkit_web_view_get_settings, (void *view)) \
     X(void, webkit_settings_set_enable_developer_extras, (void *settings, gboolean on)) \
+    X(void, webkit_settings_set_javascript_can_open_windows_automatically, (void *settings, gboolean on)) \
+    X(void *, webkit_navigation_policy_decision_get_navigation_action, (void *decision)) \
+    X(void, webkit_policy_decision_ignore, (void *decision)) \
     X(void, webkit_web_view_load_uri, (void *view, const char *uri)) \
     X(const char *, webkit_web_view_get_uri, (void *view)) \
     X(void *, webkit_navigation_action_get_request, (void *action)) \
@@ -273,10 +280,68 @@ static void on_message(void *manager, void *result, void *data)
     W(g_free)(text);
 }
 
-/* A page that wants another window gets this one, if the user asked. */
+/* How a request for a page ends when the tab is to stay where it was. */
+#define NOT_FOLLOWED 19 /* G_IO_ERROR_CANCELLED */
+
+static void drop(void *request)
+{
+    void *error = W(g_error_new_literal)(W(g_io_error_quark)(), NOT_FOLLOWED, "not followed");
+    W(webkit_uri_scheme_request_finish_error)(request, error);
+    W(g_error_free)(error);
+}
+
+/* A page that was not to be followed is no failure to show. */
+static gboolean on_failed(void *view, int event, const char *uri, void *error, void *data)
+{
+    const struct {
+        unsigned domain;
+        int      code;
+    } *why = error;
+    (void)view, (void)event, (void)uri, (void)data;
+    return why && why->domain == W(g_io_error_quark)() && why->code == NOT_FOLLOWED;
+}
+
+static const char *where(void *action)
+{
+    return W(webkit_uri_request_get_uri)(W(webkit_navigation_action_get_request)(action));
+}
+
+/*
+ * A tab of the program, or a frame in it, goes to another page: one of the
+ * program or one a page wrote itself, and no other. A link that asks for
+ * another window opens none. The program is told of what is not followed.
+ * WebKit does not say here whether it is the tab or a frame that goes; a
+ * frame of others is refused before this by the policy the pages carry.
+ */
+static gboolean on_decide(void *view, void *decision, int type, void *data)
+{
+    engine     *e = data;
+    const char *to;
+    (void)view;
+    if (!e->web || type > 1 /* an answer: not for us */)
+        return 0;
+    to = where(W(webkit_navigation_policy_decision_get_navigation_action)(decision));
+    if (type == 0 && (qw_is_own(to) || qw_is_written(to, 1)))
+        return 0;
+    W(webkit_policy_decision_ignore)(decision);
+    qw_emit_away(e->web, qw_dup(to), type == 1 ? QW_AWAY_WINDOW : QW_AWAY_PAGE);
+    return 1;
+}
+
+/*
+ * A page wants another window. In a tab of the program nothing opens, and
+ * the program is told; in one of outside it gets this one, if the user
+ * asked.
+ */
 static void *on_window(void *view, void *action, void *data)
 {
-    (void)data;
+    engine *e = data;
+    if (!e->web)
+        return NULL;
+    if (qw_serves(e->web)) {
+        qw_emit_away(e->web, qw_dup(where(action)), QW_AWAY_WINDOW);
+        return NULL;
+    }
     if (W(webkit_navigation_action_is_user_gesture)(action))
         W(webkit_web_view_load_uri)(view, W(webkit_uri_request_get_uri)(W(webkit_navigation_action_get_request)(action)));
     return NULL;
@@ -292,7 +357,10 @@ static void reply(engine *e, const qw_cmd *c)
     if (!(w = *at))
         return;
     *at = w->next;
-    answer(w->request, c->status, c->text, c->headers, c->body, c->nbody);
+    if (c->status)
+        answer(w->request, c->status, c->text, c->headers, c->body, c->nbody);
+    else
+        drop(w->request);
     W(g_object_unref)(w->request);
     free(w);
 }
@@ -425,6 +493,12 @@ static int32_t create(void *ctx, const quevu_site *site)
     W(g_object_ref_sink)(e->view);
     W(g_object_set_data)(e->view, "quevu-webview", e);
     SIGNAL(e->view, "create", on_window, e);
+    if (qw_serves(web)) {
+        SIGNAL(e->view, "decide-policy", on_decide, e);
+        SIGNAL(e->view, "load-failed", on_failed, e);
+        /* Nothing opens, so there is nothing to hold back: the program decides. */
+        W(webkit_settings_set_javascript_can_open_windows_automatically)(W(webkit_web_view_get_settings)(e->view), 1);
+    }
     SIGNAL(e->view, "focus", on_walk, e);
     W(webkit_settings_set_enable_developer_extras)(W(webkit_web_view_get_settings)(e->view), qw_devtools(web));
     /* The page of the tab holds one widget and gives it all its place. */

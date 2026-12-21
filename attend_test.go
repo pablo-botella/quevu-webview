@@ -42,7 +42,7 @@ func TestFollow(t *testing.T) {
 		{"POST", "/a", "", 200, "GET "},
 		{"POST", "/keep", "", 200, "POST sent"},
 		{"GET", "/a", page, 200, `<!DOCTYPE html><script>location.replace("quevu://app/b?n=1")</script>`},
-		{"GET", "/out", page, 204, ""},
+		{"GET", "/out", page, 0, ""},
 		{"GET", "/out", "", 302, ""},
 		{"GET", "/round", "", 302, ""},
 	} {
@@ -51,6 +51,9 @@ func TestFollow(t *testing.T) {
 			ev.body = []byte("sent")
 		}
 		res := a.follow(ev, a.answer(ev))
+		if res.stay != (c.status == 0) {
+			t.Errorf("%s %s: stay is %v", c.method, c.path, res.stay)
+		}
 		if got := res.body.String(); res.status != c.status || c.status == 200 && got != c.body {
 			t.Errorf("%s %s: %d %q, want %d %q", c.method, c.path, res.status, got, c.status, c.body)
 		}
