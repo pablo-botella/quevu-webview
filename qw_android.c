@@ -95,6 +95,14 @@ static void JNICALL n_message(JNIEnv *env, jclass cls, jlong p, jbyteArray messa
     qw_emit_message(e->web, chars(env, message, NULL), chars(env, origin, NULL));
 }
 
+/* A tab of the program did not follow an address. From any thread. */
+static void JNICALL n_away(JNIEnv *env, jclass cls, jlong p, jbyteArray url, jint what)
+{
+    engine *e = (engine *)(intptr_t)p;
+    (void)cls;
+    qw_emit_away(e->web, chars(env, url, NULL), (int)what);
+}
+
 /* The picker of files has said what was chosen, or that nothing was. */
 static void chosen(void *ctx, int32_t result, void *intent)
 {
@@ -168,6 +176,7 @@ static int ready(JNIEnv *env)
     static const JNINativeMethod natives[] = {
         {"request", "(J[B[B[B[BZ)J", (void *)n_request},
         {"message", "(J[B[B)V", (void *)n_message},
+        {"away", "(J[BI)V", (void *)n_away},
         {"choose", "(JLandroid/content/Intent;)Z", (void *)n_choose},
     };
     jclass c;

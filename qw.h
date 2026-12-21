@@ -31,7 +31,15 @@ typedef struct qw_web qw_web;
 enum {
     QW_EV_END,     /* nothing more will come                              */
     QW_EV_REQUEST, /* id, a: method, b: url, headers, body: wants a reply */
-    QW_EV_MESSAGE  /* a: text, b: url of the page that sent it            */
+    QW_EV_MESSAGE, /* a: text, b: url of the page that sent it            */
+    QW_EV_AWAY     /* a: an address the tab did not follow, what: why     */
+};
+
+/* Why an address was not followed. What in webview.go says the same. */
+enum {
+    QW_AWAY_PAGE,    /* the tab was sent to a page of others */
+    QW_AWAY_WINDOW,  /* a page asked for another window       */
+    QW_AWAY_RESOURCE /* a page asked for something of others  */
 };
 
 typedef struct qw_event {
@@ -42,6 +50,7 @@ typedef struct qw_event {
     void    *body;
     size_t   nbody;
     int      vetted; /* the engine knows it comes from the program */
+    int      what;   /* of QW_EV_AWAY */
 } qw_event;
 
 /*
@@ -60,7 +69,10 @@ void         qw_free(qw_web *w);
 
 void qw_navigate(qw_web *w, const char *url);
 void qw_eval(qw_web *w, const char *js);
-/* Answers a request. If it is no longer there, nothing happens. */
+/*
+ * Answers a request. If it is no longer there, nothing happens. With status
+ * 0 there is no answer: it was for a page, and the tab stays where it was.
+ */
 void qw_reply(qw_web *w, uint64_t id, int status, const char *reason, const char *headers, const void *body,
               size_t nbody);
 /*
@@ -111,6 +123,15 @@ void    qw_cmd_free(qw_cmd *c);
 /* These take what they are given. request returns the id to answer to. */
 uint64_t qw_emit_request(qw_web *w, char *method, char *url, char *headers, void *body, size_t nbody, int vetted);
 void     qw_emit_message(qw_web *w, char *text, char *url);
+void     qw_emit_away(qw_web *w, char *url, int what);
+
+/*
+ * Whether an address is of the program, and whether it is one a page
+ * writes itself (about:, and with wider, data: and blob: too). A tab of
+ * the program follows no other.
+ */
+int qw_is_own(const char *url);
+int qw_is_written(const char *url, int wider);
 
 /* Fills in the functions of the table. */
 void qw_engine(quevu_guest *table);

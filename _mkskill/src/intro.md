@@ -16,10 +16,14 @@ mux.Handle("/", http.FileServerFS(files))         // an embed.FS, for instance
 mux.HandleFunc("GET /orders", listOrders)
 
 win := qui.NewWindow("Orders")
-tab := qwebview.Open(win, "Orders", qwebview.Handler(mux))
+tab := qwebview.Open(win, "Orders", qwebview.Handler(mux), away)
 win.OnClose(win.Quit)
 win.Run()
 ```
+
+A tab of the program never leaves the program: it goes to no page of
+others and brings nothing from outside, and `away` is the function that
+is told of every address it did not follow.
 
 It is a module apart: a quevu program that shows no pages carries nothing
 of this.

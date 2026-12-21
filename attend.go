@@ -11,20 +11,27 @@ import (
 	"runtime"
 	"runtime/debug"
 	"strings"
+	"sync"
 )
 
 // attendant answers what the page of a tab asks.
 type attendant struct {
 	t       *Tab
 	handler http.Handler
+	away    func(Away)
+	policy  string // what the pages of the program may bring, as a browser reads it
 	funcs   map[string]func([]json.RawMessage) (any, error)
 	ctx     context.Context
 	cancel  context.CancelFunc
-	last    chan struct{} // closed when the last function called is done
+	mu      sync.Mutex
+	last    chan struct{} // closed when the last thing queued is done
 }
 
-func newAttendant(t *Tab, h http.Handler, funcs map[string]func([]json.RawMessage) (any, error)) *attendant {
-	a := &attendant{t: t, handler: h, funcs: funcs, last: make(chan struct{})}
+func newAttendant(t *Tab, h http.Handler, away func(Away), funcs map[string]func([]json.RawMessage) (any, error)) *attendant {
+	a := &attendant{t: t, handler: h, away: away, funcs: funcs, last: make(chan struct{})}
+	if h != nil {
+		a.policy = policyOf(t.home)
+	}
 	a.ctx, a.cancel = context.WithCancel(context.Background())
 	close(a.last)
 	return a
@@ -32,17 +39,59 @@ func newAttendant(t *Tab, h http.Handler, funcs map[string]func([]json.RawMessag
 
 // attend is called with one thing at a time and does not wait for it.
 func (a *attendant) attend(ev event) {
-	if ev.request {
+	if ev.kind == evRequest {
 		go a.request(ev)
 		return
 	}
+	if ev.kind == evAway {
+		a.tell(Away{URL: ev.a, What: ev.what})
+		return
+	}
+	a.queue(func() { a.call(ev) })
+}
+
+// queue runs f after everything queued before it, and does not wait.
+func (a *attendant) queue(f func()) {
+	a.mu.Lock()
 	before, done := a.last, make(chan struct{})
 	a.last = done
+	a.mu.Unlock()
 	go func() {
 		defer close(done)
 		<-before
-		a.call(ev)
+		f()
 	}()
+}
+
+// tell gives the program an address the tab did not follow, in its turn.
+func (a *attendant) tell(to Away) {
+	if a.away == nil {
+		return
+	}
+	a.queue(func() {
+		defer func() {
+			if p := recover(); p != nil {
+				log.Printf("qwebview: panic telling of %s: %v\n%s", to.URL, p, debug.Stack())
+			}
+		}()
+		a.away(to)
+	})
+}
+
+// policyOf is the Content-Security-Policy every answer of the program
+// carries: its pages bring nothing from another origin. The engines hold
+// the door too, each as far as it can; this is the part they all read the
+// same way. What a page writes itself, in a data: or a blob: address or in
+// line, is its own. A policy of the handler's is kept: the browser obeys
+// both.
+func policyOf(home *url.URL) string {
+	own := "'self' " + originOf(home)
+	if home.Scheme != "https" && home.Scheme != "http" {
+		// A protocol of the program's: not every engine takes a host with it.
+		own = "'self' " + home.Scheme + ":"
+	}
+	return "default-src " + own + " data: blob: 'unsafe-inline' 'unsafe-eval'; frame-src " + own +
+		" blob:; form-action " + own + "; base-uri " + own
 }
 
 /* ---- requests ---- */
@@ -53,6 +102,7 @@ type response struct {
 	status int
 	sent   http.Header // the headers as they were when the status was written
 	body   bytes.Buffer
+	stay   bool // it is no answer: the tab is not to go where it was going
 }
 
 func (r *response) Header() http.Header { return r.header }
@@ -73,10 +123,15 @@ func (r *response) Write(p []byte) (int, error) {
 
 func (a *attendant) request(ev event) {
 	res := a.follow(ev, a.answer(ev))
+	if res.stay {
+		a.t.native.reply(ev.id, 0, "", nil)
+		return
+	}
 	body := res.body.Bytes()
 	if len(body) > 0 && res.sent.Get("Content-Type") == "" {
 		res.sent.Set("Content-Type", http.DetectContentType(body))
 	}
+	res.sent.Add("Content-Security-Policy", a.policy)
 	if ev.a == http.MethodHead || res.status == http.StatusNoContent || res.status == http.StatusNotModified {
 		body = nil
 	}
@@ -117,6 +172,15 @@ func (a *attendant) follow(ev event, res *response) *response {
 		if err != nil {
 			return res
 		}
+		if originOf(to) != originOf(from) {
+			if !strings.Contains(headerOf(ev.headers, "Accept"), "text/html") {
+				return res
+			}
+			// The handler sends the tab to a page of others. It does not
+			// go, and stays where it was.
+			a.tell(Away{URL: to.String(), What: Page})
+			return &response{stay: true}
+		}
 		if strings.Contains(headerOf(ev.headers, "Accept"), "text/html") && !(same && ev.a != http.MethodGet) {
 			// The way to go without leaving a step behind in the history.
 			where, _ := json.Marshal(to.String())
@@ -125,9 +189,6 @@ func (a *attendant) follow(ev event, res *response) *response {
 			page.header.Set("Content-Type", "text/html; charset=utf-8")
 			fmt.Fprintf(page, "<!DOCTYPE html><script>location.replace(%s)</script>", where)
 			return page
-		}
-		if originOf(to) != originOf(from) {
-			return res
 		}
 		ev.b = to.String()
 		if !same && ev.a != http.MethodHead {
@@ -214,6 +275,7 @@ func (a *attendant) call(ev event) {
 		ID   string            `json:"id"`
 		Name string            `json:"name"`
 		Args []json.RawMessage `json:"args"`
+		Away string            `json:"away"`
 	}
 	// The engine says which page is in the tab, and the key that it is the
 	// page who calls and not a frame in it: WebKit does not tell those apart.
@@ -222,6 +284,11 @@ func (a *attendant) call(ev event) {
 		return
 	}
 	if json.NewDecoder(strings.NewReader(ev.a)).Decode(&msg) != nil || msg.Key != a.t.key {
+		return
+	}
+	if msg.Away != "" {
+		// The page was refused something by the policy, and its script says so.
+		a.tell(Away{URL: msg.Away, What: Resource})
 		return
 	}
 	fn := a.funcs[msg.Name]
@@ -250,14 +317,15 @@ func run(fn func([]json.RawMessage) (any, error), args []json.RawMessage) (value
 	return fn(args)
 }
 
-// bridge is the script that gives a page the functions of the program. The
-// key is known to nobody else: the script runs before those of the page,
+// bridge is the script that gives a page the functions of the program, and
+// tells the program what the page was refused from outside. The key is
+// known to nobody else: the script runs before those of the page,
 // and in a page or a frame of others it leaves at once, telling nothing. The
 // answers are told apart by a name nobody can guess, so one that comes
 // late does not land on the page that came after.
 func bridge(origin, key string, names []string) string {
-	if len(names) == 0 {
-		return ""
+	if names == nil {
+		names = []string{}
 	}
 	o, _ := json.Marshal(origin)
 	k, _ := json.Marshal(key)
@@ -267,6 +335,9 @@ func bridge(origin, key string, names []string) string {
   if (window !== window.top || location.protocol + "//" + location.host !== origin) return;
   var port = window.chrome && window.chrome.webview || window.webkit && window.webkit.messageHandlers.quevu || window.quevu;
   var waiting = new Map(), page = Math.random().toString(36).slice(2) + Date.now().toString(36), n = 0;
+  document.addEventListener("securitypolicyviolation", function (ev) {
+    if (/^[a-z][a-z0-9+.-]*:/i.test(ev.blockedURI || "")) port.postMessage(JSON.stringify({key: key, away: ev.blockedURI}));
+  });
   Object.defineProperty(window, "__quevu", {value: function (id, ok, value) {
     var w = waiting.get(id);
     if (!w) return;

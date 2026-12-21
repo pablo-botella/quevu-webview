@@ -77,9 +77,13 @@ func openNative(w *qui.Window, name string, p setup, attend func(event)) (*nativ
 			if ev.kind == C.QW_EV_END {
 				break
 			}
-			e := event{id: uint64(ev.id), a: C.GoString(ev.a), b: C.GoString(ev.b)}
-			if ev.kind == C.QW_EV_REQUEST {
-				e.request = true
+			e := event{kind: evMessage, id: uint64(ev.id), a: C.GoString(ev.a), b: C.GoString(ev.b)}
+			switch ev.kind {
+			case C.QW_EV_AWAY:
+				e.kind = evAway
+				e.what = What(ev.what)
+			case C.QW_EV_REQUEST:
+				e.kind = evRequest
 				e.vetted = ev.vetted != 0
 				e.headers = C.GoString(ev.headers)
 				e.body = C.GoBytes(ev.body, C.int(ev.nbody))
