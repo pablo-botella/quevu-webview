@@ -72,6 +72,16 @@ static int is_own(const WCHAR *url)
     return !*url || wcschr(L"/?#", *url);
 }
 
+/* Whether an address is one a page writes itself: see qw_is_written. */
+static int is_written(const WCHAR *url, int wider)
+{
+    if (!url)
+        return 0;
+    if (!wcsncmp(url, L"about:", 6))
+        return 1;
+    return wider && (!wcsncmp(url, L"data:", 5) || !wcsncmp(url, L"blob:", 5));
+}
+
 /* Whether the page in the tab is of the program. */
 static int at_home(engine *e)
 {
@@ -278,9 +288,10 @@ static int back_or_again(ICoreWebView2NavigationStartingEventArgs *args)
 }
 
 /*
- * The tab goes to another page. To one of the program it goes from another
- * of the program, or because the program says so, or back to where it was;
- * a page of others cannot send it there, not even with a redirection.
+ * The tab goes to another page: one of the program, or none. To that one it
+ * goes from another of the program, or because the program says so, or back
+ * to where it was. An address of others is not followed, not even as the
+ * end of a redirection, and the program is told of it.
  */
 static HRESULT STDMETHODCALLTYPE on_go(void *self, void *sender, void *p)
 {
@@ -296,6 +307,11 @@ static HRESULT STDMETHODCALLTYPE on_go(void *self, void *sender, void *p)
     ICoreWebView2NavigationStartingEventArgs_get_Uri(args, &to);
     ICoreWebView2NavigationStartingEventArgs_get_IsRedirected(args, &hop);
     own = is_own(to);
+    if (!own && !is_written(to, 0)) {
+        ICoreWebView2NavigationStartingEventArgs_put_Cancel(args, TRUE);
+        qw_emit_away(e->web, taken(to), QW_AWAY_PAGE);
+        return S_OK;
+    }
     home = at_home(e);
     allowed = !own || (hop ? e->ours : e->sent || home || back_or_again(args));
     /* What others start while the program's is on its way does not spend it. */
@@ -313,9 +329,9 @@ static HRESULT STDMETHODCALLTYPE on_go(void *self, void *sender, void *p)
 }
 
 /*
- * A frame goes to another page. The runtime does not say who sends it, so
- * from the moment there is one of others in the page, inside a page of
- * others or of ours, no frame goes to the program any more.
+ * A frame goes to another page: one of the program, or one the page wrote
+ * itself. The runtime does not say who sends it, so if there ever is one of
+ * others in the page, no frame goes to the program any more.
  */
 static HRESULT STDMETHODCALLTYPE on_frame(void *self, void *sender, void *p)
 {
@@ -330,9 +346,11 @@ static HRESULT STDMETHODCALLTYPE on_frame(void *self, void *sender, void *p)
     if (is_own(to)) {
         if (e->mixed || !at_home(e))
             ICoreWebView2NavigationStartingEventArgs_put_Cancel(args, TRUE);
-    } else if (!to || (wcsncmp(to, L"about:", 6) && wcsncmp(to, L"data:", 5) && wcsncmp(to, L"blob:", 5))) {
-        /* Those three are written by the page itself. */
+    } else if (!is_written(to, 1)) {
         e->mixed = 1;
+        ICoreWebView2NavigationStartingEventArgs_put_Cancel(args, TRUE);
+        qw_emit_away(e->web, taken(to), QW_AWAY_RESOURCE);
+        return S_OK;
     }
     CoTaskMemFree(to);
     return S_OK;
@@ -356,15 +374,26 @@ static int is_entering(engine *e, const WCHAR *url)
     return n == wcscspn(url, L"#") && !wcsncmp(e->to, url, n);
 }
 
-/* A page that wants another window gets this one, if the user asked. */
+/*
+ * A page wants another window. In a tab of the program nothing opens, and
+ * the program is told; in one of outside it gets this one, if the user
+ * asked.
+ */
 static HRESULT STDMETHODCALLTYPE on_window(void *self, void *sender, void *p)
 {
+    engine *e = ((handler *)self)->e;
     ICoreWebView2 *view = sender;
     ICoreWebView2NewWindowRequestedEventArgs *args = p;
     BOOL   user = FALSE;
     LPWSTR url = NULL;
-    (void)self;
     ICoreWebView2NewWindowRequestedEventArgs_put_Handled(args, TRUE);
+    if (!e->web)
+        return S_OK;
+    if (qw_serves(e->web)) {
+        if (SUCCEEDED(ICoreWebView2NewWindowRequestedEventArgs_get_Uri(args, &url)) && url)
+            qw_emit_away(e->web, taken(url), QW_AWAY_WINDOW);
+        return S_OK;
+    }
     ICoreWebView2NewWindowRequestedEventArgs_get_IsUserInitiated(args, &user);
     if (user && SUCCEEDED(ICoreWebView2NewWindowRequestedEventArgs_get_Uri(args, &url)))
         ICoreWebView2_Navigate(view, url);
@@ -424,8 +453,27 @@ static void *read_body(ICoreWebView2WebResourceRequest *req, size_t *n)
 }
 
 /*
- * The page asks for something of its own origin. It is written down and
- * goes up; the page waits, the window does not.
+ * What a page of the program asks of others gets this, and the program is
+ * told, unless it was told already.
+ */
+static void refuse(engine *e, asked *args, LPWSTR url, int told)
+{
+    ICoreWebView2WebResourceResponse *res = NULL;
+    if (SUCCEEDED(ICoreWebView2Environment_CreateWebResourceResponse(e->env, NULL, 500, L"Internal Server Error", L"",
+                                                                     &res)) && res) {
+        ICoreWebView2WebResourceRequestedEventArgs_put_Response(args, res);
+        ICoreWebView2WebResourceResponse_Release(res);
+    }
+    if (told)
+        CoTaskMemFree(url);
+    else
+        qw_emit_away(e->web, taken(url), QW_AWAY_RESOURCE);
+}
+
+/*
+ * The page asks for something. If it is of its own origin it is written
+ * down and goes up; the page waits, the window does not. Nothing else
+ * leaves the program.
  */
 static HRESULT STDMETHODCALLTYPE on_request(void *self, void *sender, void *p)
 {
@@ -444,12 +492,23 @@ static HRESULT STDMETHODCALLTYPE on_request(void *self, void *sender, void *p)
     (void)sender;
     if (!e->web || FAILED(ICoreWebView2WebResourceRequestedEventArgs_get_Request(args, &req)) || !req)
         return S_OK;
+    ICoreWebView2WebResourceRequest_get_Uri(req, &url);
+    if (!is_own(url)) {
+        ICoreWebView2WebResourceRequest_Release(req);
+        /* A page the tab or a frame cannot go to was told of in on_go, or in on_frame. */
+        ICoreWebView2WebResourceRequestedEventArgs_get_ResourceContext(args, &what);
+        if (is_written(url, 1))
+            CoTaskMemFree(url);
+        else
+            refuse(e, args, url, what == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT);
+        return S_OK;
+    }
     if (FAILED(ICoreWebView2WebResourceRequestedEventArgs_GetDeferral(args, &deferral)) || !deferral) {
+        CoTaskMemFree(url);
         ICoreWebView2WebResourceRequest_Release(req);
         return S_OK;
     }
     ICoreWebView2WebResourceRequest_get_Method(req, &method);
-    ICoreWebView2WebResourceRequest_get_Uri(req, &url);
     headers = read_headers(req);
     body = read_body(req, &nbody);
     ICoreWebView2WebResourceRequest_Release(req);
@@ -851,11 +910,8 @@ static HRESULT start(engine *e, create_environment make)
         if (SUCCEEDED(hr))
             WITH(h, arrival, ICoreWebView2_add_ContentLoading(e->view, h, &token));
         if (SUCCEEDED(hr)) {
-            char every[96];
-            snprintf(every, sizeof every, "%s/*", qw_origin());
-            text = wide(every);
-            hr = ICoreWebView2_AddWebResourceRequestedFilter(e->view, text, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
-            free(text);
+            /* Everything the page asks for, to refuse what is not of the program. */
+            hr = ICoreWebView2_AddWebResourceRequestedFilter(e->view, L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
         }
     }
     if (FAILED(hr))

@@ -213,7 +213,7 @@ func TestAPageServedWithoutSockets(t *testing.T) {
 	})
 
 	window(t, "qwebview handler test", func(w *qui.Window) {
-		tab := Open(w, "Served", Handler(mux), heard.tell(), DataDir(dataDir(t)))
+		tab := Open(w, "Served", Handler(mux), nowhere, heard.tell(), DataDir(dataDir(t)))
 		heard.wait(t, tab, "script of a file")
 		heard.wait(t, tab, "rgb(1, 2, 3)")
 		heard.wait(t, tab, "201 yes 1 ñ café \U0001F600")
@@ -283,7 +283,7 @@ func TestFunctionsOfTheProgram(t *testing.T) {
   tell((await Promise.all(all))[9]);
 `)
 	window(t, "qwebview functions test", func(w *qui.Window) {
-		tab := Open(w, "Functions", HTML(page), heard.tell(), add, note, boom, DataDir(dataDir(t)))
+		tab := Open(w, "Functions", HTML(page), nowhere, heard.tell(), add, note, boom, DataDir(dataDir(t)))
 		heard.wait(t, tab, `{"sum":6}`)
 		heard.wait(t, tab, "not a number")
 		heard.wait(t, tab, "on purpose")
@@ -292,128 +292,199 @@ func TestFunctionsOfTheProgram(t *testing.T) {
 	// The tab went with its window.
 }
 
-// A page of others in a frame of ours, or in the tab, cannot call the
-// functions either by talking to the engine without the script.
-func TestAStrangerAtTheBridge(t *testing.T) {
-	heard := make(ear, 64)
-	tried := make(ear, 8)
-	stranger := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/tried" {
-			tried <- r.FormValue("s")
-			return
+// nowhere is for the tests that are not about addresses of others.
+func nowhere(Away) {}
+
+// went is what the program was told of the addresses a tab did not follow.
+type went struct {
+	came chan Away
+	kept []Away // the ones that came while another was waited for
+}
+
+func (g *went) take(to Away) { g.came <- to }
+
+// wait is for the address that ends with path to come, as one of the
+// kinds, in whatever order they come.
+func (g *went) wait(t *testing.T, tab *Tab, path string, kinds ...What) Away {
+	t.Helper()
+	is := func(to Away) bool {
+		if !strings.HasSuffix(to.URL, path) {
+			return false
 		}
+		for _, k := range kinds {
+			if to.What == k {
+				return true
+			}
+		}
+		t.Fatalf("%s came as a %s, want one of %v", to.URL, to.What, kinds)
+		return false
+	}
+	for i, to := range g.kept {
+		if is(to) {
+			g.kept = append(g.kept[:i], g.kept[i+1:]...)
+			return to
+		}
+	}
+	late := time.After(patience)
+	for {
+		select {
+		case to := <-g.came:
+			if is(to) {
+				return to
+			}
+			g.kept = append(g.kept, to)
+		case <-tab.Done():
+			noEngine(t, tab)
+			t.Fatalf("the tab is over: %v", tab.Err())
+		case <-late:
+			t.Fatalf("the program was never told of %s", path)
+		}
+	}
+}
+
+// A tab of the program does not leave it and brings nothing from outside:
+// what it is asked for goes to the program instead, and never to the
+// network.
+func TestNothingFromOutside(t *testing.T) {
+	heard := make(ear, 64)
+	told := &went{came: make(chan Away, 256)}
+	reached := make(chan string, 64)
+	stranger := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case reached <- r.Method + " " + r.URL.Path:
+		default:
+		}
+		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Content-Type", "text/html")
-		fmt.Fprintf(w, `<script>
-  let s = typeof window.tell, sent = 0;
-  const text = JSON.stringify({id: "x", name: "tell", args: ["intruder"]});
-  for (const port of [() => window.chrome.webview, () => window.webkit.messageHandlers.quevu, () => window.quevu])
-    try { port().postMessage(text); sent++; } catch (e) {}
-  (async () => {
-    for (const policy of ["no-referrer", "unsafe-url"]) {
-      for (const method of ["GET", "POST"])
-        try { await fetch("%[1]s/read/fetch" + method, {method, mode: "no-cors", referrerPolicy: policy}); } catch (e) {}
-      for (const tag of ["img", "script", "iframe"]) {
-        const it = document.createElement(tag);
-        it.referrerPolicy = policy;
-        it.src = "%[1]s/read/" + tag;
-        document.documentElement.append(it);
-      }
-      await new Promise(done => setTimeout(done, 300));
-    }
-    await fetch("/tried?s=" + s + sent, {keepalive: true});
-    const link = document.createElement("a");
-    link.referrerPolicy = "no-referrer";
-    link.href = "%[1]s/read/link";
-    document.documentElement.append(link);
-    link.click();
-  })();
-</script>`, served)
+		fmt.Fprint(w, "<p>a stranger")
 	}))
 	defer stranger.Close()
 	mux := http.NewServeMux()
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
-		fmt.Fprintf(w, `<script>
-  tell("home");
-  function add() { document.body.append(Object.assign(document.createElement("iframe"), {src: "%s/"})); }
-</script><body><iframe src="/inside"></iframe></body>`, stranger.URL)
+		fmt.Fprintf(w, `<!DOCTYPE html><meta charset="utf-8"><body>home<script>
+const out = %q;
+const wait = ms => new Promise(done => setTimeout(done, ms));
+async function resources() {
+  let s = "";
+  try { await fetch(out + "/fetch"); s += "fetched"; } catch (e) { s += "refused"; }
+  for (const tag of ["img", "script", "iframe"])
+    document.body.append(Object.assign(document.createElement(tag), {src: out + "/" + tag}));
+  document.head.append(Object.assign(document.createElement("link"), {rel: "stylesheet", href: out + "/css"}));
+  // What the page writes itself is its own.
+  const own = new Image();
+  own.onload = () => tell("own picture");
+  own.onerror = () => tell("no own picture");
+  own.src = "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==";
+  await wait(500);
+  tell("resources " + s);
+}
+function link(path, target) {
+  const a = Object.assign(document.createElement("a"), {href: path[0] === "/" && target === "in" ? path : out + path});
+  if (target) a.target = target === "in" ? "_blank" : target;
+  document.body.append(a);
+  a.click();
+}
+function form() {
+  const f = Object.assign(document.createElement("form"), {method: "post", action: out + "/form"});
+  document.body.append(f);
+  f.submit();
+}
+tell("home");
+</script>`, stranger.URL)
 	})
-	inside := make(ear, 8)
+	mux.HandleFunc("/leave", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, stranger.URL+"/redirect", http.StatusFound)
+	})
 	mux.HandleFunc("/inside", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
-		fmt.Fprint(w, `<script>setTimeout(() => { location.href = "/further"; })</script>`)
+		fmt.Fprint(w, `<body><script>tell("inside")</script>`)
 	})
-	mux.HandleFunc("/further", func(w http.ResponseWriter, r *http.Request) { inside <- whose(r) })
-	read := make(ear, 64)
-	mux.HandleFunc("/read/", func(w http.ResponseWriter, r *http.Request) { read <- r.Method + " " + r.URL.Path + ", " + whose(r) })
-	window(t, "qwebview bridge test", func(w *qui.Window) {
-		tab := Open(w, "Bridge", Handler(mux), heard.tell(), DataDir(dataDir(t)))
+
+	window(t, "qwebview outside test", func(w *qui.Window) {
+		tab := Open(w, "Inside", Handler(mux), told.take, heard.tell(), DataDir(dataDir(t)))
 		heard.wait(t, tab, "home")
-		select {
-		case s := <-inside:
-			t.Logf("a frame of the program: %s", s)
-		case <-time.After(patience):
-			t.Fatal("a page of the program has no frames of its own")
-		}
-		tab.Eval("add()")
-		for _, where := range []string{"a frame", "the tab"} {
+		still := func(after string) {
+			t.Helper()
+			tab.Eval(`tell("at " + location.pathname)`)
 			select {
-			case s := <-tried:
-				t.Logf("from %s: %s", where, s)
-				if !strings.HasPrefix(s, "undefined") {
-					t.Errorf("%s of others has the functions", where)
+			case got := <-heard:
+				if got != "at /" {
+					t.Fatalf("after %s the page says %q", after, got)
 				}
 			case <-time.After(patience):
-				t.Fatalf("%s of others never loaded", where)
+				t.Fatalf("after %s the page is gone", after)
 			}
-			time.Sleep(500 * time.Millisecond)
-			for more := true; more; {
-				select {
-				case o := <-read:
-					t.Errorf("%s of others reached the handler: %s", where, o)
-				default:
-					more = false
-				}
-			}
-			tab.Navigate(stranger.URL)
 		}
-		select {
-		case s := <-heard:
-			t.Errorf("somebody else called: %s", s)
-		default:
+
+		// What a page brings.
+		tab.Eval("resources()")
+		heard.wait(t, tab, "own picture")
+		heard.wait(t, tab, "resources refused")
+		for _, path := range []string{"/fetch", "/img", "/script", "/iframe", "/css"} {
+			told.wait(t, tab, path, Resource)
+		}
+
+		// Where a page goes.
+		tab.Eval(fmt.Sprintf("location.href = %q", stranger.URL+"/location"))
+		told.wait(t, tab, "/location", Page)
+		still("a location of others")
+		tab.Eval(`link("/link")`)
+		told.wait(t, tab, "/link", Page)
+		still("a link to others")
+		tab.Eval("form()")
+		told.wait(t, tab, "/form", Page, Resource)
+		still("a form for others")
+		tab.Eval(`location.href = "/leave"`)
+		told.wait(t, tab, "/redirect", Page)
+		still("a redirection to others")
+
+		// Another window, for a page of others or for one of the program.
+		tab.Eval(fmt.Sprintf("window.open(%q)", stranger.URL+"/open"))
+		told.wait(t, tab, "/open", Window)
+		tab.Eval(`link("/target", "_blank")`)
+		told.wait(t, tab, "/target", Window)
+		tab.Eval(`link("/inside", "in")`)
+		if to := told.wait(t, tab, "/inside", Window); to.URL != served+"/inside" {
+			t.Errorf("a window for a page of the program came as %s", to.URL)
+		}
+		still("three windows asked for")
+
+		// The program cannot send it out either, and it still goes home.
+		tab.Navigate(stranger.URL + "/navigate")
+		time.Sleep(500 * time.Millisecond)
+		still("the program sending it out")
+		tab.Navigate("/inside")
+		heard.wait(t, tab, "inside")
+
+		for more := true; more; {
+			select {
+			case r := <-reached:
+				t.Errorf("the network was reached: %s", r)
+			default:
+				more = false
+			}
 		}
 	})
 }
 
-// A page of somebody else in the tab gets neither the functions nor
-// the handler.
-func TestAStrangerInTheTab(t *testing.T) {
+// A tab of outside has no functions of the program and reaches none of
+// its pages, with one of them open next to it.
+func TestATabOfOutside(t *testing.T) {
 	heard := make(ear, 16)
-	changed := make(chan string, 1)
+	read := make(chan string, 64)
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /change", func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case changed <- r.FormValue("how") + ", " + whose(r):
-		default:
-		}
-	})
-	// Nor can it ask for anything that changes nothing.
-	read := make(chan string, 32)
-	mux.HandleFunc("GET /read/", func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case read <- r.URL.Path + ", " + whose(r):
-		default:
-		}
-	})
-	// The same from a page of the program has to work.
-	own := make(ear, 4)
-	mux.HandleFunc("POST /own", func(w http.ResponseWriter, r *http.Request) { own <- r.FormValue("how") + ", " + whose(r) })
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			select {
+			case read <- r.Method + " " + r.URL.Path + ", " + whose(r):
+			default:
+			}
+			return
+		}
 		w.Header().Set("Content-Type", "text/html")
-		fmt.Fprint(w, `<iframe name="in"></iframe><form method="post" action="/own" target="in"><input name="how" value="form"></form>
-<script>tell("home"); function send() { fetch("/own", {method: "POST", body: new URLSearchParams({how: "fetch"})}); document.forms[0].submit(); }</script>`)
+		fmt.Fprint(w, `<body><script>tell("home")</script>`)
 	})
-	// The stranger does live on the network.
 	said := make(ear, 4)
 	stranger := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/said" {
@@ -425,10 +496,13 @@ func TestAStrangerInTheTab(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "text/html")
-		fmt.Fprintf(w, `<iframe name="in"></iframe><form method="post" action="%[1]s/change" target="in"><input name="how" value="form"></form>
+		fmt.Fprintf(w, `<iframe name="in"></iframe><form method="post" action="%[1]s/read/form" target="in"><input name="how" value="form"></form>
 <script>(async () => {
-  let s = typeof window.tell;
-  try { await fetch("%[1]s/change", {method: "POST", mode: "no-cors", body: new URLSearchParams({how: "fetch"})}); s += " sent"; } catch (e) { s += " refused"; }
+  let s = typeof window.tell, sent = 0;
+  const text = JSON.stringify({id: "x", name: "tell", args: ["intruder"]});
+  for (const port of [() => window.chrome.webview, () => window.webkit.messageHandlers.quevu, () => window.quevu])
+    try { port().postMessage(text); sent++; } catch (e) {}
+  try { await fetch("%[1]s/read/post", {method: "POST", mode: "no-cors", body: "x"}); s += " sent"; } catch (e) { s += " refused"; }
   try { document.forms[0].submit(); } catch (e) {}
   for (const policy of ["no-referrer", "unsafe-url"]) {
     try { await fetch("%[1]s/read/fetch", {mode: "no-cors", referrerPolicy: policy}); } catch (e) {}
@@ -455,42 +529,34 @@ func TestAStrangerInTheTab(t *testing.T) {
 	defer stranger.Close()
 
 	window(t, "qwebview stranger test", func(w *qui.Window) {
-		tab := Open(w, "Stranger", Handler(mux), heard.tell(), DataDir(dataDir(t)))
-		heard.wait(t, tab, "home")
-		tab.Eval("send()")
-		for range 2 {
-			select {
-			case s := <-own:
-				t.Logf("a page of the program: %s", s)
-			case <-time.After(patience):
-				t.Fatal("a page of the program cannot reach its own handler")
-			}
-		}
-		tab.Navigate(stranger.URL)
+		inside := Open(w, "Inside", Handler(mux), nowhere, heard.tell(), DataDir(dataDir(t)))
+		heard.wait(t, inside, "home")
+		tab := OpenURL(w, "Outside", stranger.URL, DataDir(dataDir(t)))
 		select {
 		case s := <-said:
+			t.Logf("the stranger: %s", s)
 			if !strings.HasPrefix(s, "undefined ") {
 				t.Errorf("the stranger has the functions of the program: %s", s)
 			}
+		case <-tab.Done():
+			noEngine(t, tab)
+			t.Fatalf("the tab is over: %v", tab.Err())
 		case <-time.After(patience):
 			t.Fatal("the stranger never loaded")
 		}
-		time.Sleep(time.Second) // for the redirection, the last thing it tried
-		select {
-		case o := <-changed:
-			t.Errorf("the stranger reached the handler: %s", o)
-		default:
-		}
+		// The program does not take it there either.
+		tab.Navigate(served + "/read/navigate")
+		time.Sleep(time.Second) // for that, and for the redirection, the last thing it tried
 		for more := true; more; {
 			select {
 			case o := <-read:
-				t.Errorf("the stranger read from the handler: %s", o)
+				t.Errorf("the stranger reached the handler: %s", o)
+			case s := <-heard:
+				t.Errorf("somebody else called: %s", s)
 			default:
 				more = false
 			}
 		}
-		tab.Navigate("/")
-		heard.wait(t, tab, "home")
 	})
 }
 
@@ -499,30 +565,36 @@ func whose(r *http.Request) string {
 	return fmt.Sprintf("Origin %q, Referer %q, Sec-Fetch-Site %q", r.Header.Get("Origin"), r.Header.Get("Referer"), r.Header.Get("Sec-Fetch-Site"))
 }
 
-// A page at an address, opened before the window, with its own functions.
+// A page at an address, opened before the window, and one on disk.
 func TestAnAddress(t *testing.T) {
-	heard := make(ear, 4)
+	at := make(ear, 4)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		if r.URL.Path == "/said" {
+			at <- r.FormValue("s")
+			return
+		}
 		w.Header().Set("Content-Type", "text/html")
-		fmt.Fprint(w, `<script>tell("at " + location.pathname)</script>`)
+		fmt.Fprint(w, `<script>fetch("/said?s=" + encodeURIComponent("at " + location.pathname))</script>`)
 	}))
 	defer server.Close()
 	window(t, "qwebview address test", func(w *qui.Window) {
-		tab := Open(w, "Address", URL(server.URL+"/here"), heard.tell(), DataDir(dataDir(t)))
-		heard.wait(t, tab, "at /here")
+		tab := OpenURL(w, "Address", server.URL+"/here", DataDir(dataDir(t)))
+		at.wait(t, tab, "at /here")
 		tab.Navigate("/there")
-		heard.wait(t, tab, "at /there")
+		at.wait(t, tab, "at /there")
 
 		file := filepath.Join(t.TempDir(), "page.html")
-		if err := os.WriteFile(file, []byte(`<script>tell("a file")</script>`), 0o600); err != nil {
+		page := fmt.Sprintf(`<script>fetch(%q)</script>`, server.URL+"/said?s=a+file")
+		if err := os.WriteFile(file, []byte(page), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		path := filepath.ToSlash(file)
 		if !strings.HasPrefix(path, "/") {
 			path = "/" + path
 		}
-		onDisk := Open(w, "File", URL("file://"+path), heard.tell(), DataDir(dataDir(t)))
-		heard.wait(t, onDisk, "a file")
+		onDisk := OpenURL(w, "File", "file://"+path, DataDir(dataDir(t)))
+		at.wait(t, onDisk, "a file")
 	})
 }
 
@@ -530,7 +602,7 @@ func TestAnAddress(t *testing.T) {
 func TestOpenAndClose(t *testing.T) {
 	window(t, "qwebview hurry test", func(w *qui.Window) {
 		for i := range 6 {
-			tab := Open(w, "Hurry", HTML("<p>x"), DataDir(dataDir(t)))
+			tab := Open(w, "Hurry", HTML("<p>x"), nowhere, DataDir(dataDir(t)))
 			time.Sleep(time.Duration(i*i*20) * time.Millisecond)
 			tab.Close()
 			waitOver(t, tab)
@@ -538,7 +610,7 @@ func TestOpenAndClose(t *testing.T) {
 				t.Fatal(tab.Err())
 			}
 		}
-		Open(w, "Last", HTML("<p>x"), DataDir(dataDir(t)))
+		Open(w, "Last", HTML("<p>x"), nowhere, DataDir(dataDir(t)))
 	})
 }
 

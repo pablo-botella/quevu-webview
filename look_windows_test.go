@@ -148,7 +148,7 @@ document.addEventListener("focusin", e => tell("on " + e.target.id));
 tell("ready");
 </script>`
 	window(t, title, func(w *qui.Window) {
-		tab := Open(w, "Keys", HTML(page), heard.tell(), DataDir(dataDir(t)))
+		tab := Open(w, "Keys", HTML(page), nowhere, heard.tell(), DataDir(dataDir(t)))
 		heard.wait(t, tab, "ready")
 		top := topWindow(title)
 		press := func(h uintptr) {

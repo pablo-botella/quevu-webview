@@ -257,6 +257,27 @@ void qw_emit_message(qw_web *w, char *text, char *url)
     emit(w, ev);
 }
 
+void qw_emit_away(qw_web *w, char *url, int what)
+{
+    qw_event ev = {QW_EV_AWAY, 0, url, NULL, NULL, NULL, 0, 1, what};
+    emit(w, ev);
+}
+
+int qw_is_own(const char *url)
+{
+    size_t n = strlen(the_origin);
+    return url && !strncmp(url, the_origin, n) && (!url[n] || strchr("/?#", url[n]));
+}
+
+int qw_is_written(const char *url, int wider)
+{
+    if (!url)
+        return 0;
+    if (!strncmp(url, "about:", 6))
+        return 1;
+    return wider && (!strncmp(url, "data:", 5) || !strncmp(url, "blob:", 5));
+}
+
 void qw_wait(qw_web *w, qw_event *out)
 {
     event *e = NULL;

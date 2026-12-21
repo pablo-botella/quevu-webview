@@ -29,7 +29,11 @@ func main() {
 	})
 
 	win := qui.NewWindow("quevu, with a page")
-	tab := qwebview.Open(win, "Page", qwebview.Handler(mux),
+	// The page is the program's and brings nothing from outside. What it
+	// is asked to go to is said here; a real program might open it in the
+	// browser of the system.
+	away := func(to qwebview.Away) { fmt.Fprintf(os.Stderr, "not followed (%s): %s\n", to.What, to.URL) }
+	tab := qwebview.Open(win, "Page", qwebview.Handler(mux), away,
 		qwebview.DevTools(),
 		qwebview.Func("add", func(args []json.RawMessage) (any, error) {
 			sum := 0.0

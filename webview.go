@@ -1,8 +1,10 @@
 // Package qwebview puts pages of the web in a tab of a quevu window.
 //
-//	tab := qwebview.Open(w, "Orders", qwebview.Handler(mux))
+//	tab := qwebview.Open(w, "Orders", qwebview.Handler(mux), away)
 //
-// What the tab shows comes from one of three places:
+// There are two kinds of tab, and one never turns into the other.
+//
+// A tab of the program, which Open opens, shows what the program gives it:
 //
 //   - Handler: an http.Handler of the program. The page is made of what it
 //     answers, as in any web application, but there is no server: no port
@@ -10,10 +12,17 @@
 //     reach it. The engine asks, and the handler answers, in memory.
 //   - HTML: one page the program already has as a string. No sockets
 //     either.
-//   - URL: a page that lives somewhere else, on the network or on disk.
 //
-// With Func a page can call functions of the program, and with Eval the
-// program can do something in the page. Neither uses sockets.
+// Such a tab goes nowhere else and brings nothing from anywhere else: no
+// page, picture, script, frame nor request of another origin. Every
+// address it does not follow is given to a function of the program, which
+// Open asks for. With Func its pages can call functions of the program,
+// and with Eval the program can do something in the page. Neither uses
+// sockets.
+//
+// A tab of outside, which OpenURL opens, shows a page that lives somewhere
+// else, on the network or on disk. It has no functions of the program and
+// reaches nothing of it.
 //
 // The page is drawn by the engine the system brings: WebView2 (Edge) on
 // Windows, WebKitGTK on Linux, WKWebView (Safari) on macOS, the WebView of
@@ -54,9 +63,8 @@ func (e *startError) Error() string {
 	return fmt.Sprintf("qwebview: the web engine could not start (%#08x)", uint32(e.code))
 }
 
-// Source is what a tab shows: Handler, HTML or URL.
+// Source is what a tab of the program shows: Handler or HTML.
 type Source struct {
-	home    string
 	handler http.Handler
 }
 
@@ -70,10 +78,9 @@ type Source struct {
 // something new); and pages should use paths ("/data") and not whole
 // addresses, since the one they live at changes with the system.
 //
-// Only the program and its own pages get here. A page from outside that
-// ends up in the tab can neither come to these addresses nor ask for
-// anything in them. A program that has to talk with pages of others does
-// it as any other would: with an http.Server at a port.
+// Only the program and its own pages get here, and the pages get nothing
+// from anywhere else. What a page needs from outside it asks the handler
+// for, and the handler fetches it: being a proxy is the program's choice.
 func Handler(h http.Handler) Source {
 	return Source{handler: h}
 }
@@ -90,9 +97,40 @@ func HTML(page string) Source {
 	}))
 }
 
-// URL shows the page at an address: "https://example.com", or
-// "file:///C:/docs/index.html".
-func URL(address string) Source { return Source{home: address} }
+// What is the reason an address reached the function of Open.
+type What int
+
+const (
+	// Page: the tab was sent to a page that is not of the program, by a
+	// link, a script, a form or a redirection. It stays where it was.
+	Page What = iota
+	// Window: a page asked for another window, with a link that has a
+	// target or with window.open. Nothing is opened. The address may be
+	// one of the program.
+	Window
+	// Resource: a page asked for something that is not of the program: a
+	// picture, a script, a style, a frame, a fetch. It is refused.
+	Resource
+)
+
+func (w What) String() string {
+	switch w {
+	case Page:
+		return "page"
+	case Window:
+		return "window"
+	case Resource:
+		return "resource"
+	}
+	return fmt.Sprintf("What(%d)", int(w))
+}
+
+// Away is an address a tab of the program was asked for and did not
+// follow.
+type Away struct {
+	URL  string
+	What What
+}
 
 // protocol is the one of the pages the program serves.
 var protocol = scheme{name: "quevu"}
@@ -141,8 +179,24 @@ func (s *scheme) set(name string) error {
 // start with nothing.
 func Scheme(name string) error { return protocol.set(name) }
 
-// An Option changes how a tab is opened.
-type Option func(*config)
+// An Option changes how a tab of the program is opened.
+type Option interface{ apply(*config) }
+
+// An OutsideOption changes how any tab is opened: it is an Option that
+// OpenURL takes as well. Func is not one.
+type OutsideOption interface {
+	Option
+	outside()
+}
+
+type inner func(*config)
+
+func (o inner) apply(c *config) { o(c) }
+
+type shared func(*config)
+
+func (o shared) apply(c *config) { o(c) }
+func (o shared) outside()        {}
 
 type config struct {
 	names    []string
@@ -165,10 +219,9 @@ type config struct {
 // them, and not on the thread of the window: one that takes long delays the
 // next ones and nothing else.
 //
-// Only the pages of the origin the tab was opened with have them. If the
-// tab moves on to somebody else's page, that page does not.
+// Only a tab of the program has them: OpenURL does not take this option.
 func Func(name string, fn func(args []json.RawMessage) (any, error)) Option {
-	return func(c *config) {
+	return inner(func(c *config) {
 		if c.funcs == nil {
 			c.funcs = make(map[string]func([]json.RawMessage) (any, error))
 		}
@@ -176,28 +229,29 @@ func Func(name string, fn func(args []json.RawMessage) (any, error)) Option {
 			c.names = append(c.names, name)
 		}
 		c.funcs[name] = fn
-	}
+	})
 }
 
 // DevTools lets the user open the developer tools of the engine.
-func DevTools() Option { return func(c *config) { c.devtools = true } }
+func DevTools() OutsideOption { return shared(func(c *config) { c.devtools = true }) }
 
 // DataDir says in which folder the engine keeps what pages leave behind:
 // cookies, local storage, its cache. Without it, it is a folder with the
 // name of the program in the one the system has for caches. Tabs with the
 // same folder share it all, as the tabs of a browser do. On macOS and on
 // Android the system chooses the place and this is ignored.
-func DataDir(dir string) Option { return func(c *config) { c.data = dir } }
+func DataDir(dir string) OutsideOption { return shared(func(c *config) { c.data = dir }) }
 
 // Place passes on options of the tab itself, such as qui.Weight.
-func Place(opts ...qui.TabOption) Option {
-	return func(c *config) { c.place = append(c.place, opts...) }
+func Place(opts ...qui.TabOption) OutsideOption {
+	return shared(func(c *config) { c.place = append(c.place, opts...) })
 }
 
 // Tab is a tab with a page in it.
 type Tab struct {
 	tab    *qui.HostTab
 	native *native
+	inside bool // a tab of the program
 	home   *url.URL
 	key    string // what the calls of its pages carry
 	done   chan struct{}
@@ -214,30 +268,70 @@ type setup struct {
 
 // event is something the page asked.
 type event struct {
+	kind    int
 	id      uint64
-	request bool
 	vetted  bool   // the engine let it through knowing where it comes from
-	a, b    string // method and address; or text and address of who sent it
+	a, b    string // method and address; text and address of who sent it; or the address not followed
+	what    What   // of an address not followed
 	headers string
 	body    []byte
 }
 
-// Open opens a tab that shows src. It returns at once, and may be called
-// before the window runs: the page loads when there is a window. If there
-// is no way to show it, the tab closes and Err says why.
-func Open(w *qui.Window, name string, src Source, opts ...Option) *Tab {
+const (
+	evRequest = iota
+	evMessage
+	evAway
+)
+
+// Open opens a tab of the program, which shows src. It returns at once,
+// and may be called before the window runs: the page loads when there is
+// a window. If there is no way to show it, the tab closes and Err says
+// why.
+//
+// The tab does not leave the pages of the program, and they get nothing
+// from outside. away is given every address the tab was asked for and did
+// not follow, with the reason, and decides what to do about it: open it in
+// the browser of the system, in a tab of OpenURL, or nothing. It is called
+// with one address at a time, in the order they came, and not on the
+// thread of the window. It has to be there: Open panics without it.
+func Open(w *qui.Window, name string, src Source, away func(Away), opts ...Option) *Tab {
+	if src.handler == nil {
+		panic("qwebview: Open needs a Source: Handler or HTML")
+	}
+	if away == nil {
+		panic("qwebview: Open needs a function for the addresses the tab does not follow")
+	}
 	var cfg config
 	for _, o := range opts {
-		o(&cfg)
+		o.apply(&cfg)
 	}
+	return open(w, name, servedOrigin(protocol.use())+"/", src.handler, away, cfg)
+}
+
+// OpenURL opens a tab of outside, which shows the page at an address:
+// "https://example.com", or "file:///C:/docs/index.html". It goes where
+// its pages take it, as a browser does, but to no page of the program,
+// and its pages have no functions of the program: the options are those
+// of Open but Func.
+func OpenURL(w *qui.Window, name, address string, opts ...OutsideOption) *Tab {
+	var cfg config
+	for _, o := range opts {
+		o.apply(&cfg)
+	}
+	protocol.use()
+	return open(w, name, address, nil, nil, cfg)
+}
+
+func open(w *qui.Window, name, address string, handler http.Handler, away func(Away), cfg config) *Tab {
 	if cfg.data == "" {
 		cfg.data = defaultData()
 	}
-	t := &Tab{key: rand.Text(), done: make(chan struct{})}
+	t := &Tab{key: rand.Text(), inside: handler != nil, done: make(chan struct{})}
 	proto := protocol.use()
-	if src.handler != nil {
-		src.home = servedOrigin(proto) + "/"
-	}
+	src := struct {
+		home    string
+		handler http.Handler
+	}{address, handler}
 	home, err := url.Parse(src.home)
 	if err != nil {
 		t.err = fmt.Errorf("qwebview: %w", err)
@@ -252,13 +346,13 @@ func Open(w *qui.Window, name string, src Source, opts ...Option) *Tab {
 	p := setup{
 		scheme:   proto,
 		home:     src.home,
-		script:   bridge(originOf(home), t.key, cfg.names) + sending(originOf(home), src.handler != nil),
+		script:   t.script(cfg.names),
 		data:     cfg.data,
 		serves:   src.handler != nil,
 		devtools: cfg.devtools,
 		place:    cfg.place,
 	}
-	a := newAttendant(t, src.handler, cfg.funcs)
+	a := newAttendant(t, src.handler, away, cfg.funcs)
 	// Nothing is attended until t.native is written.
 	ready := make(chan struct{})
 	n, tab, over := openNative(w, name, p, func(ev event) { <-ready; a.attend(ev) })
@@ -284,15 +378,28 @@ func Open(w *qui.Window, name string, src Source, opts ...Option) *Tab {
 }
 
 // Navigate takes the tab to another page. A path, as "/orders?id=7", is
-// one of the same origin the tab was opened with.
+// one of the same origin the tab was opened with. A tab of the program
+// goes to its own pages only: with any other address nothing happens.
 func (t *Tab) Navigate(address string) {
 	if t.native == nil {
 		return
 	}
-	if u, err := t.home.Parse(address); err == nil {
+	u, err := t.home.Parse(address)
+	if err == nil {
 		address = u.String()
 	}
+	if t.inside && (err != nil || originOf(u) != originOf(t.home)) {
+		return
+	}
 	t.native.navigate(address)
+}
+
+// script is what runs in every page of the tab before its own scripts.
+func (t *Tab) script(names []string) string {
+	if !t.inside {
+		return ""
+	}
+	return bridge(originOf(t.home), t.key, names) + sending(originOf(t.home), true)
 }
 
 // Eval runs JavaScript in the page that is in the tab at that moment. It
