@@ -13,6 +13,10 @@
  * it is given. Every structure starts with its size, which says which
  * version of it the other side was built with. New fields go at the end.
  *
+ * There is one exception, quevu_android_java, and it is of Android alone:
+ * there the whole program is linked once, into the one library the system
+ * loads, so a function of the window can be found by its name.
+ *
  * Rules:
  *
  * - Every function of a guest runs on the thread of the window, one at a
@@ -199,6 +203,24 @@ typedef struct quevu_guest {
  * window, as in quevu_site.
  */
 typedef void (*quevu_call)(void *ctx, void *window);
+
+#ifdef __ANDROID__
+/*
+ * Java with no window, for what cannot wait for one: a file to open when
+ * the program starts, say. Returns the JavaVM, and leaves in app the
+ * Application: a global reference that is always good. For any thread,
+ * which attaches itself to the JavaVM and detaches before it ends, and
+ * from the moment the program runs. From such a thread FindClass finds
+ * the classes of the system and no other.
+ *
+ * It is a function to link with, and nothing says so when it is missing:
+ * against a quevu that does not have it the program builds and links
+ * without a complaint, and its library is not loaded on the device. A
+ * guest that copies this header asks in its go.mod for a quevu that
+ * brings it: v0.0.5 or later.
+ */
+void *quevu_android_java(void **app);
+#endif
 
 #ifdef __cplusplus
 }
