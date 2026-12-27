@@ -1,4 +1,4 @@
-//go:build cgo
+//go:build cgo && (windows || darwin || (linux && !quevu_nogui))
 
 package qwebview
 
