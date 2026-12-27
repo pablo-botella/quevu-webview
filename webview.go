@@ -426,6 +426,16 @@ func (t *Tab) Select() {
 	}
 }
 
+// ID is what tells this tab from every other of its window: what
+// qui.Window.OnFront is given when the tab comes to the front. It is zero
+// if the tab could not be opened.
+func (t *Tab) ID() qui.TabID {
+	if t.tab == nil {
+		return 0
+	}
+	return t.tab.ID()
+}
+
 // IsFront reports whether the tab is the one in front of its window, as
 // the window last said: see qui.HostTab.IsFront. Windows only so far.
 func (t *Tab) IsFront() bool { return t.tab != nil && t.tab.IsFront() }
