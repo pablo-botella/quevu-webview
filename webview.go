@@ -426,6 +426,10 @@ func (t *Tab) Select() {
 	}
 }
 
+// IsFront reports whether the tab is the one in front of its window, as
+// the window last said: see qui.HostTab.IsFront. Windows only so far.
+func (t *Tab) IsFront() bool { return t.tab != nil && t.tab.IsFront() }
+
 // Close closes the tab. It does not wait: Done tells when it is over.
 func (t *Tab) Close() {
 	if t.tab != nil {

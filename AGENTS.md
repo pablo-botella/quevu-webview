@@ -152,7 +152,7 @@ const total = await add(2, 3) // from the page to the program
 |---|---|
 | `Navigate(address)` | Takes the tab to another page; a path is one of the same origin. A tab of the program goes to its own pages only |
 | `Eval(js)` | Runs JavaScript in the page |
-| `Rename`, `Select`, `Close` | As in any tab |
+| `Rename`, `Select`, `IsFront`, `Close` | As in any tab |
 | `Done()`, `Err()` | When the tab is over, and why: nil, `ErrNoEngine`, or what the engine said |
 
 ## A tab of outside
